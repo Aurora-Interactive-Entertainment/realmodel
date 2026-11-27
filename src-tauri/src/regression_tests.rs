@@ -149,9 +149,10 @@ fn pdf_rejects_jpeg_signature_without_image_data() {
 #[tokio::test]
 async fn successful_response_must_not_persist_echoed_credentials() {
     use crate::test_support::{MockResponse,MockServer};
-    let server = MockServer::start(|_| MockResponse::sse("data: {\"choices\":[{\"delta\":{\"content\":\"test-secret-never-persist\"},\"finish_reason\":\"stop\"}]}\n\n".into())).await;
+    let server = MockServer::start(|_| MockResponse::sse("data: {\"choices\":[{\"delta\":{\"content\":\"test-secret-never-persist\"},\"finish_reason\":\"stop\",\"logprobs\":{\"content\":[{\"token\":\"test-secret-\",\"logprob\":-0.1},{\"token\":\"never-persist\",\"logprob\":-0.1}]}}]}\n\n".into())).await;
     let (_,records,_) = fixture();
     let trace = crate::adapters::execute_probe_with_retry(&crate::adapters::build_system_http_client(),&server.endpoint(ProtocolType::OpenAiChat),&records[0].probe).await;
     assert!(!serde_json::to_string(&trace).unwrap().contains("test-secret-never-persist"));
     assert!(!trace.is_usable());
+    assert!(trace.logprobs.is_empty(), "密钥的分词片段也不能保留");
 }

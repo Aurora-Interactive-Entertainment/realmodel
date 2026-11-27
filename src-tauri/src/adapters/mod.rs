@@ -180,32 +180,24 @@ pub async fn execute_probe_with_retry(
 
 fn redact_credentials(trace: &mut CanonicalTrace, secret: &str) {
     if secret.is_empty() { return; }
-    fn scrub(value: &mut serde_json::Value, secret: &str) -> bool {
+    fn contains_secret(value: &serde_json::Value, secret: &str) -> bool {
         match value {
-            serde_json::Value::String(text) if text.contains(secret) => {
-                *text = text.replace(secret, "[REDACTED_API_KEY]"); true
-            }
-            serde_json::Value::Array(values) => {
-                let mut changed = false;
-                for value in values { changed |= scrub(value,secret); }
-                changed
-            }
-            serde_json::Value::Object(values) => {
-                let mut changed = false;
-                for (key,mut value) in std::mem::take(values) {
-                    changed |= scrub(&mut value,secret) || key.contains(secret);
-                    values.insert(key.replace(secret,"[REDACTED_API_KEY]"),value);
-                }
-                changed
-            }
+            serde_json::Value::String(text) => text.contains(secret),
+            serde_json::Value::Array(values) => values.iter().any(|value| contains_secret(value,secret)),
+            serde_json::Value::Object(values) => values.iter().any(|(key,value)| key.contains(secret) || contains_secret(value,secret)),
             _ => false,
         }
     }
-    // 连成功响应也视为不可信输入，覆盖正文、思考、工具 JSON 与概率 token 的回显。
-    let mut value = serde_json::to_value(&*trace).unwrap_or_default();
-    if scrub(&mut value, secret) {
-        *trace = serde_json::from_value(value).unwrap_or_default();
-        trace.error = Some("响应回显当前 API Key，已脱敏并排除此样本".into());
+    let value = serde_json::to_value(&*trace).unwrap_or_default();
+    let tokens: String = trace.logprobs.iter().map(|step| step.token.as_str()).collect();
+    // 发现回显后丢弃全部响应载荷，避免概率 token、工具参数等并行表示保留可重组片段。
+    if contains_secret(&value,secret) || tokens.contains(secret) {
+        *trace = CanonicalTrace {
+            timing: std::mem::take(&mut trace.timing),
+            usage: std::mem::take(&mut trace.usage),
+            error: Some("响应回显当前 API Key，已丢弃全部响应内容并排除此样本".into()),
+            ..Default::default()
+        };
     }
 }
 
