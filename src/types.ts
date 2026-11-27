@@ -16,6 +16,33 @@ export type ProbeDimension =
 
 export type BaselineReuseStrategy = "snapshot_lock" | "pool_sample";
 
+export type ApiDialect="auto"|"open_ai"|"deep_seek"|"legacy_chat";
+export type ReasoningMode="provider_default"|"enabled"|"disabled";
+export interface SamplingPolicy {
+  reasoning_mode:ReasoningMode;
+  reasoning_effort:"low"|"medium"|"high";
+  initial_output_tokens:number;
+  max_output_tokens:number;
+  max_budget_retries:number;
+}
+export interface ExecutionPlan {
+  dialect:ApiDialect;
+  sampling:SamplingPolicy;
+  reasoning_mode:ReasoningMode;
+  output_tokens:number;
+  omit_optional:boolean;
+}
+export interface RequestSnapshot {plan?:ExecutionPlan|null;parameters:unknown}
+export interface TraceDiagnostics {
+  request:RequestSnapshot;
+  failure_kind?:string|null;
+  http_status?:number|null;
+  terminal_event?:string|null;
+  termination_reason?:string|null;
+  attempts:AttemptDiagnostic[];
+}
+export interface AttemptDiagnostic extends Omit<TraceDiagnostics,"attempts"> {usage:TokenUsage;timing:StreamTiming}
+
 export type VerdictLevel =
   | "inconclusive"
   | "authentic"
@@ -24,6 +51,7 @@ export type VerdictLevel =
   | "spoofed_or_replaced";
 
 export interface EphemeralEndpointConfig {
+  options?:{dialect:ApiDialect;sampling:SamplingPolicy};
   label: string;
   protocol: ProtocolType;
   base_url: string;
@@ -79,6 +107,7 @@ export interface DimensionSelfBaseline {
 }
 
 export interface OfficialBaselineSummary {
+  sampling?:SamplingPolicy;
   probe_revision: number;
   id: string;
   name: string;
@@ -131,6 +160,7 @@ export interface StreamTiming {
 }
 
 export interface CanonicalTrace {
+  diagnostics?:TraceDiagnostics;
   streamed?: boolean;
   text: string;
   thinking_text?: string | null;

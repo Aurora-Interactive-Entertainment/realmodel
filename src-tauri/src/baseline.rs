@@ -3,14 +3,15 @@ use rand::seq::SliceRandom;
 use crate::models::*;
 use crate::scoring::{compare_trace_pair, compute_self_baselines};
 
-pub const BASELINE_FORMAT: &str = "realmodel.baseline.v2";
-pub const PROBE_REVISION: u32 = 2;
+pub const BASELINE_FORMAT: &str = "realmodel.baseline.v3";
+pub const PROBE_REVISION: u32 = 3;
 pub const MAX_BASELINE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_PROBES: usize = 256;
 const MAX_PROMPT_BYTES: usize = 512 * 1024;
 const MAX_TRACE_BYTES: usize = 256 * 1024;
 
 pub fn validate_endpoint(endpoint: &EphemeralEndpointConfig) -> Result<(), String> {
+    endpoint.options.sampling.validate()?;
     let url = reqwest::Url::parse(endpoint.base_url.trim()).map_err(|_| "接口地址必须是完整的 HTTP(S) URL")?;
     if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none()
         || !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() || url.query().is_some() {
@@ -27,6 +28,7 @@ pub fn validate_bundle(bundle: &mut PortableBaselineBundle) -> Result<(), String
         return Err("基准版本不兼容，请使用当前版本重新采集，避免复用旧版探针缺陷".into());
     }
     if bundle.probes.is_empty() || bundle.probes.len() > MAX_PROBES { return Err("基准探针数量不合法".into()); }
+    bundle.summary.sampling.validate()?;
     let mut ids = HashSet::new();
     for record in &mut bundle.probes {
         let p = &record.probe;
@@ -47,8 +49,19 @@ pub fn validate_bundle(bundle: &mut PortableBaselineBundle) -> Result<(), String
         if !record.official_primary.is_usable() || record.official_primary.text.len() > MAX_TRACE_BYTES {
             return Err("基准包含失败或空白的官方响应，请重新采集".into());
         }
+        let plan=p.execution.as_ref().ok_or("基准缺少实际采样参数，请重新采集")?;
+        if plan.sampling!=bundle.summary.sampling || plan.output_tokens<plan.sampling.initial_output_tokens
+            || plan.output_tokens<p.max_tokens
+            || plan.output_tokens>plan.sampling.max_output_tokens || record.official_primary.diagnostics.request.plan.as_ref()!=Some(plan)
+            || crate::diagnostics::temperature(&record.official_primary).is_some_and(|t|t!=p.temperature)
+            || record.official_primary.usage.output_tokens.is_some_and(|n|n>plan.output_tokens) {
+            return Err("基准的采样策略、实际预算或参数记录不一致，请重新采集".into());
+        }
         if p.is_self_cal_anchor {
             let secondary = record.official_secondary.as_ref().filter(|t| t.is_usable()).ok_or("基准缺少有效的第二次自洽采样")?;
+            if !crate::diagnostics::comparable(&record.official_primary,secondary)
+                || secondary.diagnostics.request.plan.as_ref().is_some_and(|p|p.sampling!=plan.sampling)
+                || secondary.usage.output_tokens.is_some_and(|n|n>plan.output_tokens) {return Err("基准自洽校准的两次采样条件不一致".into());}
             record.self_similarity = Some(compare_trace_pair(p, &record.official_primary, secondary).raw_similarity);
         } else { record.self_similarity = None; }
     }

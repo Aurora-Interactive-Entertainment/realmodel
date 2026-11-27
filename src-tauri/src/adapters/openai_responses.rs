@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use futures_util::StreamExt;
 use serde_json::{json, Value};
-use super::sse::SseDecoder;
+use super::transport;
+use crate::execution::{ApiDialect,ReasoningMode};
 
-use crate::adapters::{compute_stream_timing, is_retryable_status, AdapterCallError};
+use crate::adapters::{compute_stream_timing, AdapterCallError};
 use crate::models::{
     CanonicalProbeRequest, CanonicalTrace, EphemeralEndpointConfig, NormalizedToolCall, TokenUsage,
 };
@@ -26,21 +26,7 @@ pub async fn run_probe(
     endpoint: &EphemeralEndpointConfig,
     probe: &CanonicalProbeRequest,
 ) -> Result<CanonicalTrace, AdapterCallError> {
-    match run_responses_inner(client, endpoint, probe, true).await {
-        Ok(t) => Ok(t),
-        Err(e) if matches!(e.status, Some(400 | 422)) => {
-            run_responses_inner(client, endpoint, probe, false).await
-        }
-        Err(e) => Err(e),
-    }
-}
-
-async fn run_responses_inner(
-    client: &reqwest::Client,
-    endpoint: &EphemeralEndpointConfig,
-    probe: &CanonicalProbeRequest,
-    with_optional_params: bool,
-) -> Result<CanonicalTrace, AdapterCallError> {
+    let plan=transport::plan(endpoint,probe)?;
     let url = build_responses_url(&endpoint.base_url);
 
     let input_val = if let Some(b64) = &probe.image_png_base64 {
@@ -60,7 +46,7 @@ async fn run_responses_inner(
     let mut body = json!({
         "model": endpoint.model_id,
         "input": input_val,
-        "max_output_tokens": probe.output_budget(),
+        "max_output_tokens": plan.output_tokens,
         "stream": true,
         "store": false,
     });
@@ -68,15 +54,19 @@ async fn run_responses_inner(
     if let Some(sys) = &probe.system_prompt {
         body["instructions"] = json!(sys);
     }
-    if with_optional_params {
-        body["temperature"] = json!(probe.temperature);
+    if !plan.omit_optional {
+        if !(plan.dialect==ApiDialect::DeepSeek && plan.reasoning_mode==ReasoningMode::Enabled) {
+            body["temperature"] = json!(probe.temperature);
+        }
         if probe.request_logprobs && probe.tools.is_empty() {
             body["include"] = json!(["message.output_text.logprobs"]);
             body["top_logprobs"] = json!(5);
         }
-        if probe.thinking_budget.is_some() {
-            body["reasoning"] = json!({ "effort": "medium", "summary": "auto" });
-        }
+    }
+    match plan.reasoning_mode {
+        ReasoningMode::Enabled=>body["reasoning"]=json!({"effort":plan.sampling.reasoning_effort.as_str(),"summary":"auto"}),
+        ReasoningMode::Disabled=>body["reasoning"]=json!({"effort":"none"}),
+        ReasoningMode::ProviderDefault=>{}
     }
     if !probe.tools.is_empty() {
         let tools_json: Vec<Value> = probe
@@ -100,24 +90,8 @@ async fn run_responses_inner(
         req = req.bearer_auth(endpoint.api_key.0.trim());
     }
 
-    let resp = req.send().await.map_err(|e| AdapterCallError {
-        status: None,
-        retryable: e.is_timeout() || e.is_connect(),
-        message: format!("网络请求异常: {}", e.without_url()),
-    })?;
-
-    let status = resp.status();
-    if !status.is_success() {
-        let code = status.as_u16();
-        return Err(AdapterCallError {
-            status: Some(code),
-            retryable: is_retryable_status(code),
-            message: format!("HTTP {}：上游请求失败，请检查鉴权、模型及请求参数", code),
-        });
-    }
-
-    let mut stream = resp.bytes_stream();
-    let mut decoder = SseDecoder::default();
+    let (resp,diagnostics)=transport::send(req,&body,&plan).await?;
+    let mut stream = transport::EventStream::new(resp,diagnostics);
     let mut ttft_ms = 0.0;
     let mut chunk_times: Vec<f64> = Vec::new();
     let mut text_out = String::new();
@@ -128,14 +102,8 @@ async fn run_responses_inner(
     let mut finish_reason: Option<String> = None;
     let mut fn_calls: BTreeMap<String, (String, String)> = BTreeMap::new();
 
-    while let Some(chunk_res) = stream.next().await {
-        let bytes = chunk_res.map_err(|e| AdapterCallError {
-            status: None,
-            retryable: true,
-            message: format!("读取流中断: {}", e.without_url()),
-        })?;
+    while let Some(val) = stream.next().await {
         let now_ms = started.elapsed().as_secs_f64() * 1000.0;
-        for val in decoder.push(&bytes)? {
 
             let ev_type = val.get("type").and_then(|t| t.as_str()).unwrap_or("");
             match ev_type {
@@ -196,7 +164,7 @@ async fn run_responses_inner(
                         chunk_times.push(now_ms);
                     }
                 }
-                "response.completed" => {
+                "response.completed" | "response.incomplete" | "response.failed" => {
                     if let Some(resp_obj) = val.get("response") {
                         finish_reason = resp_obj
                             .get("status")
@@ -219,10 +187,8 @@ async fn run_responses_inner(
                 }
                 _ => {}
             }
-        }
     }
 
-    decoder.finish()?;
     let total_ms = started.elapsed().as_secs_f64() * 1000.0;
     let chars = text_out.chars().count() + thinking_out.chars().count();
     let timing = compute_stream_timing(ttft_ms, total_ms, &chunk_times, chars);
@@ -240,7 +206,7 @@ async fn run_responses_inner(
         })
         .collect();
 
-    Ok(CanonicalTrace {
+    Ok(stream.complete(CanonicalTrace {
         streamed: true,
         text: text_out,
         thinking_text: if thinking_out.is_empty() {
@@ -256,5 +222,6 @@ async fn run_responses_inner(
         timing,
         finish_reason,
         error: None,
-    })
+        diagnostics:Default::default(),
+    }))
 }

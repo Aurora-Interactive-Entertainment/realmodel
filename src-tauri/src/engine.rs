@@ -28,7 +28,8 @@ where
     crate::baseline::validate_endpoint(&req.official)?;
     if cancel_flag.is_cancelled() { return Err("任务已手动取消".into()); }
     let (seed_hex, seed32) = derive_seed_bytes(req.custom_seed.as_deref());
-    let probes = generate_probe_suite(req.tier, req.enable_vision, seed32);
+    let mut probes = generate_probe_suite(req.tier, req.enable_vision, seed32);
+    for probe in &mut probes {probe.execution=Some(crate::execution::ExecutionPlan::for_probe(&req.official,probe)?);}
     let anchor_count = probes.iter().filter(|p| p.is_self_cal_anchor).count();
     let total_steps = probes.len() + anchor_count;
 
@@ -65,7 +66,7 @@ where
                 completed_steps: completed,
                 total_steps,
                 current_probe_title: probe.title.clone(),
-                message: format!("官方主采样完成: {}", probe.title),
+                message: progress_message("官方主采样",probe,trace),
                 est_tokens_used: est_tokens,
             });
         },
@@ -86,7 +87,11 @@ where
         ));
     }
 
-    // Run 2nd pass on anchor probes for Official Self-Consistency Calibration
+    // 自洽校准及待测采样继承主采样最终生效的预算与必要参数。
+    for (probe,trace) in probes.iter_mut().zip(&primary_traces) {
+        probe.execution=trace.diagnostics.request.plan.clone();
+        if let Some(temperature)=crate::diagnostics::temperature(trace) {probe.temperature=temperature;}
+    }
     let anchor_probes: Vec<CanonicalProbeRequest> = probes
         .iter()
         .filter(|p| p.is_self_cal_anchor)
@@ -107,7 +112,7 @@ where
                 completed_steps: completed,
                 total_steps,
                 current_probe_title: probe.title.clone(),
-                message: format!("官方双次自洽波动校准: {}", probe.title),
+                message: progress_message("官方自洽校准",probe,trace),
                 est_tokens_used: est_tokens,
             });
         },
@@ -132,6 +137,9 @@ where
 
         if probe.is_self_cal_anchor {
             let sec = sec_iter.next();
+            if sec.as_ref().is_some_and(|s|!crate::diagnostics::comparable(&prim,s)) {
+                return Err("两次官方采样的预算或思考参数不同，未保存不可比较的基准；请提高首次预算并重新采集".into());
+            }
             let self_sim = sec
                 .as_ref()
                 .filter(|s| s.error.is_none() && prim.error.is_none())
@@ -154,6 +162,7 @@ where
 
     let self_baselines = compute_self_baselines(&records);
     let summary = OfficialBaselineSummary {
+        sampling: req.official.options.sampling.clone(),
         probe_revision: crate::baseline::PROBE_REVISION,
         id: format!("base-{}", uuid::Uuid::new_v4()),
         name: if req.baseline_name.trim().is_empty() {
@@ -306,10 +315,7 @@ where
                     completed_steps: completed_count,
                     total_steps: total_suspect_probes,
                     current_probe_title: probe.title.clone(),
-                    message: format!(
-                        "待测渠道探测 (Stage {}/3): {}",
-                        current_stage, probe.title
-                    ),
+                    message: progress_message("待测渠道探测",probe,trace),
                     est_tokens_used: est_tokens,
                 });
             },
@@ -318,6 +324,7 @@ where
 
         completed_records.extend(stage_records);
         suspect_traces.extend(traces);
+        for (record,trace) in completed_records.iter().zip(&mut suspect_traces) {crate::diagnostics::enforce_comparable(&record.official_primary,trace);}
     }
 
     emit_progress(AuditProgressEvent {
@@ -463,6 +470,12 @@ where
 }
 
 fn estimate_trace_tokens(trace: &CanonicalTrace) -> u64 {
+    if !trace.diagnostics.attempts.is_empty() {
+        return trace.diagnostics.attempts.iter().map(|attempt| {
+            u64::from(attempt.usage.input_tokens.unwrap_or(attempt.usage.reference_bpe_input))
+                +u64::from(attempt.usage.output_tokens.unwrap_or(attempt.usage.reference_bpe_output))
+        }).sum();
+    }
     let inp = trace
         .usage
         .input_tokens
@@ -472,4 +485,9 @@ fn estimate_trace_tokens(trace: &CanonicalTrace) -> u64 {
         .output_tokens
         .unwrap_or(trace.usage.reference_bpe_output) as u64;
     inp + out
+}
+
+fn progress_message(label:&str,probe:&CanonicalProbeRequest,trace:&CanonicalTrace)->String {
+    format!("{label}：{} · {}{}",probe.title,trace.error.as_deref().unwrap_or("完成"),
+        if trace.timing.retry_count>0 {format!(" · 重试 {} 次",trace.timing.retry_count)} else {String::new()})
 }

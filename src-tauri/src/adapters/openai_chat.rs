@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use futures_util::StreamExt;
 use serde_json::{json, Value};
-use super::sse::SseDecoder;
+use super::transport;
+use crate::execution::{ApiDialect,ReasoningMode};
 
-use crate::adapters::{compute_stream_timing, is_retryable_status, AdapterCallError};
+use crate::adapters::{compute_stream_timing, AdapterCallError};
 use crate::models::{
     CanonicalProbeRequest, CanonicalTrace, EphemeralEndpointConfig, NormalizedToolCall,
     TokenCandidateProb, TokenLogprobStep, TokenUsage,
@@ -27,28 +27,7 @@ pub async fn run_probe(
     endpoint: &EphemeralEndpointConfig,
     probe: &CanonicalProbeRequest,
 ) -> Result<CanonicalTrace, AdapterCallError> {
-    // First attempt with full requested capabilities; if 400/422 due to unsupported logprobs/stream_options/temp, degrade gracefully
-    match run_probe_inner(client, endpoint, probe, probe.request_logprobs, true, true, true).await {
-        Ok(t) => Ok(t),
-        Err(e) if matches!(e.status, Some(400 | 422)) => {
-            match run_probe_inner(client, endpoint, probe, false, false, false, true).await {
-                Err(e) if matches!(e.status, Some(400 | 422)) => run_probe_inner(client, endpoint, probe, false, false, false, false).await,
-                result => result,
-            }
-        }
-        Err(e) => Err(e),
-    }
-}
-
-async fn run_probe_inner(
-    client: &reqwest::Client,
-    endpoint: &EphemeralEndpointConfig,
-    probe: &CanonicalProbeRequest,
-    with_logprobs: bool,
-    with_stream_options: bool,
-    with_temperature: bool,
-    modern_token_limit: bool,
-) -> Result<CanonicalTrace, AdapterCallError> {
+    let plan=transport::plan(endpoint,probe)?;
     let url = build_chat_url(&endpoint.base_url);
     let mut messages: Vec<Value> = Vec::new();
     if let Some(sys) = &probe.system_prompt {
@@ -75,16 +54,22 @@ async fn run_probe_inner(
         "messages": messages,
         "stream": true,
     });
-    body[if modern_token_limit { "max_completion_tokens" } else { "max_tokens" }] = json!(probe.output_budget());
-    if with_temperature && probe.thinking_budget.is_some() { body["reasoning_effort"] = json!("medium"); }
-
-    if with_temperature {
+    body[if matches!(plan.dialect,ApiDialect::DeepSeek|ApiDialect::LegacyChat) { "max_tokens" } else { "max_completion_tokens" }] = json!(plan.output_tokens);
+    if plan.dialect==ApiDialect::DeepSeek {
+        body["thinking"]=json!({"type":if plan.reasoning_mode==ReasoningMode::Disabled {"disabled"} else {"enabled"}});
+    }
+    match plan.reasoning_mode {
+        ReasoningMode::Enabled=>body["reasoning_effort"]=json!(plan.sampling.reasoning_effort.as_str()),
+        ReasoningMode::Disabled if plan.dialect!=ApiDialect::DeepSeek=>body["reasoning_effort"]=json!("none"),
+        _=>{}
+    }
+    if !plan.omit_optional && !(plan.dialect==ApiDialect::DeepSeek && plan.reasoning_mode==ReasoningMode::Enabled) {
         body["temperature"] = json!(probe.temperature);
     }
-    if with_stream_options {
+    if !plan.omit_optional {
         body["stream_options"] = json!({ "include_usage": true });
     }
-    if with_logprobs && probe.tools.is_empty() {
+    if !plan.omit_optional && probe.request_logprobs && probe.tools.is_empty() {
         body["logprobs"] = json!(true);
         body["top_logprobs"] = json!(5);
     }
@@ -112,21 +97,7 @@ async fn run_probe_inner(
         req = req.bearer_auth(endpoint.api_key.0.trim());
     }
 
-    let resp = req.send().await.map_err(|e| AdapterCallError {
-        status: None,
-        retryable: e.is_timeout() || e.is_connect(),
-        message: format!("网络请求异常: {}", e.without_url()),
-    })?;
-
-    let status = resp.status();
-    if !status.is_success() {
-        let code = status.as_u16();
-        return Err(AdapterCallError {
-            status: Some(code),
-            retryable: is_retryable_status(code),
-            message: format!("HTTP {}：上游请求失败，请检查鉴权、模型及请求参数", code),
-        });
-    }
+    let (resp,diagnostics)=transport::send(req,&body,&plan).await?;
 
     let content_type = resp
         .headers()
@@ -137,17 +108,12 @@ async fn run_probe_inner(
 
     // Non-SSE fallback (pseudo-stream or plain JSON response)
     if !content_type.contains("event-stream") && content_type.contains("json") {
-        let raw_json: Value = resp.json().await.map_err(|e| AdapterCallError {
-            status: None,
-            retryable: false,
-            message: format!("解析 JSON 响应失败: {}", e),
-        })?;
+        let raw_json=transport::read_json(resp,&diagnostics).await?;
         let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
-        return Ok(parse_non_stream_chat_json(&raw_json, elapsed_ms));
+        return Ok(transport::json_trace(parse_non_stream_chat_json(&raw_json, elapsed_ms),diagnostics,&raw_json,started));
     }
 
-    let mut stream = resp.bytes_stream();
-    let mut decoder = SseDecoder::default();
+    let mut stream = transport::EventStream::new(resp,diagnostics);
     let mut ttft_ms = 0.0;
     let mut chunk_times: Vec<f64> = Vec::new();
 
@@ -159,14 +125,8 @@ async fn run_probe_inner(
     let mut usage = TokenUsage::default();
     let mut tool_accum: BTreeMap<usize, (String, String)> = BTreeMap::new();
 
-    while let Some(chunk_res) = stream.next().await {
-        let bytes = chunk_res.map_err(|e| AdapterCallError {
-            status: None,
-            retryable: true,
-            message: format!("读取流中断: {}", e.without_url()),
-        })?;
+    while let Some(val) = stream.next().await {
         let now_ms = started.elapsed().as_secs_f64() * 1000.0;
-        for val in decoder.push(&bytes)? {
 
             if let Some(u) = val.get("usage").filter(|u| !u.is_null()) {
                 parse_openai_usage(u, &mut usage);
@@ -243,11 +203,9 @@ async fn run_probe_inner(
                     }
                 }
             }
-        }
     }
 
-    decoder.finish()?;
-    if finish_reason.is_none() && decoder.done { finish_reason = Some("stop".into()); }
+    if finish_reason.is_none() && stream.done() { finish_reason = Some("stop".into()); }
     let total_ms = started.elapsed().as_secs_f64() * 1000.0;
     let total_chars = text_out.chars().count() + thinking_out.chars().count();
     let timing = compute_stream_timing(ttft_ms, total_ms, &chunk_times, total_chars);
@@ -265,7 +223,7 @@ async fn run_probe_inner(
         })
         .collect();
 
-    Ok(CanonicalTrace {
+    Ok(stream.complete(CanonicalTrace {
         streamed: true,
         text: text_out,
         thinking_text: if thinking_out.is_empty() {
@@ -281,7 +239,8 @@ async fn run_probe_inner(
         timing,
         finish_reason,
         error: None,
-    })
+        diagnostics:Default::default(),
+    }))
 }
 
 fn parse_non_stream_chat_json(val: &Value, elapsed_ms: f64) -> CanonicalTrace {
@@ -370,6 +329,7 @@ fn parse_non_stream_chat_json(val: &Value, elapsed_ms: f64) -> CanonicalTrace {
         timing,
         finish_reason,
         error: None,
+        diagnostics:Default::default(),
     }
 }
 

@@ -1,10 +1,10 @@
 use std::time::Instant;
 
-use futures_util::StreamExt;
 use serde_json::{json, Value};
-use super::sse::SseDecoder;
+use super::transport;
+use crate::execution::ReasoningMode;
 
-use crate::adapters::{compute_stream_timing, is_retryable_status, AdapterCallError};
+use crate::adapters::{compute_stream_timing, AdapterCallError};
 use crate::models::{
     CanonicalProbeRequest, CanonicalTrace, EphemeralEndpointConfig, NormalizedToolCall,
     TokenCandidateProb, TokenLogprobStep, TokenUsage,
@@ -33,23 +33,7 @@ pub async fn run_probe(
     endpoint: &EphemeralEndpointConfig,
     probe: &CanonicalProbeRequest,
 ) -> Result<CanonicalTrace, AdapterCallError> {
-    let want_extra = probe.request_logprobs || probe.thinking_budget.is_some();
-    match run_gemini_inner(client, endpoint, probe, probe.request_logprobs, probe.thinking_budget.is_some()).await {
-        Ok(t) => Ok(t),
-        Err(e) if want_extra && matches!(e.status, Some(400 | 422)) => {
-            run_gemini_inner(client, endpoint, probe, false, false).await
-        }
-        Err(e) => Err(e),
-    }
-}
-
-async fn run_gemini_inner(
-    client: &reqwest::Client,
-    endpoint: &EphemeralEndpointConfig,
-    probe: &CanonicalProbeRequest,
-    with_logprobs: bool,
-    with_thinking: bool,
-) -> Result<CanonicalTrace, AdapterCallError> {
+    let plan=transport::plan(endpoint,probe)?;
     let url = build_gemini_stream_url(&endpoint.base_url, &endpoint.model_id);
 
     let mut parts: Vec<Value> = Vec::new();
@@ -64,16 +48,16 @@ async fn run_gemini_inner(
     parts.push(json!({ "text": probe.user_prompt }));
 
     let mut gen_config = json!({
-        "temperature": probe.temperature,
-        "maxOutputTokens": probe.output_budget(),
+        "maxOutputTokens": plan.output_tokens,
     });
+    if !plan.omit_optional {gen_config["temperature"]=json!(probe.temperature);}
 
-    if with_logprobs && probe.tools.is_empty() {
+    if !plan.omit_optional && probe.request_logprobs && probe.tools.is_empty() {
         gen_config["responseLogprobs"] = json!(true);
         gen_config["logprobs"] = json!(5);
     }
-    if with_thinking {
-        let budget = probe.thinking_budget.unwrap_or(1024);
+    if plan.reasoning_mode!=ReasoningMode::ProviderDefault {
+        let budget = if plan.reasoning_mode==ReasoningMode::Enabled {plan.native_thinking_budget(probe)} else {0};
         gen_config["thinkingConfig"] = json!({
             "includeThoughts": true,
             "thinkingBudget": budget
@@ -114,24 +98,8 @@ async fn run_gemini_inner(
         req = req.header("x-goog-api-key", endpoint.api_key.0.trim());
     }
 
-    let resp = req.send().await.map_err(|e| AdapterCallError {
-        status: None,
-        retryable: e.is_timeout() || e.is_connect(),
-        message: format!("网络请求异常: {}", e.without_url()),
-    })?;
-
-    let status = resp.status();
-    if !status.is_success() {
-        let code = status.as_u16();
-        return Err(AdapterCallError {
-            status: Some(code),
-            retryable: is_retryable_status(code),
-            message: format!("HTTP {}：上游请求失败，请检查鉴权、模型及请求参数", code),
-        });
-    }
-
-    let mut stream = resp.bytes_stream();
-    let mut decoder = SseDecoder::default();
+    let (resp,diagnostics)=transport::send(req,&body,&plan).await?;
+    let mut stream = transport::EventStream::new(resp,diagnostics);
     let mut ttft_ms = 0.0;
     let mut chunk_times: Vec<f64> = Vec::new();
     let mut text_out = String::new();
@@ -142,14 +110,8 @@ async fn run_gemini_inner(
     let mut tool_calls: Vec<NormalizedToolCall> = Vec::new();
     let mut logprobs_out: Vec<TokenLogprobStep> = Vec::new();
 
-    while let Some(chunk_res) = stream.next().await {
-        let bytes = chunk_res.map_err(|e| AdapterCallError {
-            status: None,
-            retryable: true,
-            message: format!("读取流中断: {}", e.without_url()),
-        })?;
+    while let Some(val) = stream.next().await {
         let now_ms = started.elapsed().as_secs_f64() * 1000.0;
-        for val in decoder.push(&bytes)? {
 
             if let Some(um) = val.get("usageMetadata") {
                 usage.input_tokens = um
@@ -162,6 +124,7 @@ async fn run_gemini_inner(
                     .map(|v| v as u32);
                 if let Some(th) = um.get("thoughtsTokenCount").and_then(|v| v.as_u64()) {
                     usage.reasoning_tokens = Some(th as u32);
+                    usage.output_tokens=usage.output_tokens.map(|n|n.saturating_add(th as u32));
                 }
             }
 
@@ -219,15 +182,13 @@ async fn run_gemini_inner(
                     parse_gemini_logprobs(lpr, &mut logprobs_out);
                 }
             }
-        }
     }
 
-    decoder.finish()?;
     let total_ms = started.elapsed().as_secs_f64() * 1000.0;
     let chars = text_out.chars().count() + thinking_out.chars().count();
     let timing = compute_stream_timing(ttft_ms, total_ms, &chunk_times, chars);
 
-    Ok(CanonicalTrace {
+    Ok(stream.complete(CanonicalTrace {
         streamed: true,
         text: text_out,
         thinking_text: if thinking_out.is_empty() {
@@ -243,7 +204,8 @@ async fn run_gemini_inner(
         timing,
         finish_reason,
         error: None,
-    })
+        diagnostics:Default::default(),
+    }))
 }
 
 fn parse_gemini_logprobs(lpr: &Value, out: &mut Vec<TokenLogprobStep>) {

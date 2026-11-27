@@ -63,6 +63,7 @@ impl MockServer {
     }
     pub fn endpoint(&self, protocol: ProtocolType) -> EphemeralEndpointConfig {
         EphemeralEndpointConfig { label: "本地测试端".into(), protocol, base_url: self.url.clone(),
+            options: Default::default(),
             model_id: "fixture".into(), api_key: EphemeralSecret("test-secret-never-persist".into()) }
     }
 }
@@ -78,6 +79,7 @@ pub fn prompt(body: &Value) -> String {
 
 pub fn stream_response(protocol: ProtocolType, trace: &CanonicalTrace) -> String {
     let input = trace.usage.input_tokens.unwrap_or(100);
+    let reasoning=trace.usage.reasoning_tokens.unwrap_or(if trace.thinking_text.is_some() {12} else {0});
     let mut events = Vec::new();
     match protocol {
         ProtocolType::OpenAiChat => {
@@ -102,13 +104,13 @@ pub fn stream_response(protocol: ProtocolType, trace: &CanonicalTrace) -> String
                 events.push(json!({"type":"response.output_item.added","item":{"type":"function_call","id":format!("call{i}"),"name":t.name}}));
                 events.push(json!({"type":"response.function_call_arguments.delta","item_id":format!("call{i}"),"delta":t.arguments_raw}));
             }
-            events.push(json!({"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":input,"output_tokens":50,"output_tokens_details":{"reasoning_tokens":12}}}}));
+            events.push(json!({"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":input,"output_tokens":50,"output_tokens_details":{"reasoning_tokens":reasoning}}}}));
         }
         ProtocolType::GeminiNative => {
             let mut parts = vec![json!({"text":trace.text})];
             if let Some(thinking) = &trace.thinking_text { parts.push(json!({"text":thinking,"thought":true})); }
             for t in &trace.tool_calls { parts.push(json!({"functionCall":{"name":t.name,"args":t.arguments_json}})); }
-            events.push(json!({"candidates":[{"content":{"parts":parts},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":input,"candidatesTokenCount":50,"thoughtsTokenCount":12}}));
+            events.push(json!({"candidates":[{"content":{"parts":parts},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":input,"candidatesTokenCount":50,"thoughtsTokenCount":reasoning}}));
         }
     }
     events.iter().map(|event| format!("data: {event}\n\n")).collect()

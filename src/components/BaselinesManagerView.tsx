@@ -1,4 +1,6 @@
 import React, { useState } from "react";
+import {DialectSelect,SamplingPolicyFields} from "./SamplingPolicyFields";
+import {DEFAULT_SAMPLING_POLICY,validateSamplingPolicy} from "../lib/sampling";
 import {
   Database,
   Download,
@@ -12,12 +14,14 @@ import {
 } from "lucide-react";
 import {
   api,
+  BASELINE_PROBE_REVISION,
   OFFICIAL_PRESETS,
   PROTOCOL_LABELS,
   TIER_META,
 } from "../lib/api";
 import type {
   AuditTier,
+  ApiDialect,
   OfficialBaselineSummary,
   ProtocolType,
   RecordBaselineOnlyRequest,
@@ -50,6 +54,8 @@ export const BaselinesManagerView: React.FC<BaselinesManagerViewProps> = ({
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState("");
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [sampling,setSampling]=useState(DEFAULT_SAMPLING_POLICY);
+  const [dialect,setDialect]=useState<ApiDialect>("auto");
 
   const handleImport = async () => {
     setStatusMsg(null);
@@ -92,6 +98,8 @@ export const BaselinesManagerView: React.FC<BaselinesManagerViewProps> = ({
   };
 
   const handleLaunchRecord = async () => {
+    const policyError=validateSamplingPolicy(sampling);
+    if(policyError){setStatusMsg(policyError);return;}
     if (!baseUrl.trim() || !modelId.trim()) {
       setStatusMsg("请填写官方接口地址与模型 ID");
       return;
@@ -107,6 +115,7 @@ export const BaselinesManagerView: React.FC<BaselinesManagerViewProps> = ({
         base_url: baseUrl.trim(),
         model_id: modelId.trim(),
         api_key: apiKey,
+        options:{dialect,sampling},
       },
       tier,
       enable_vision: enableVision,
@@ -167,6 +176,7 @@ export const BaselinesManagerView: React.FC<BaselinesManagerViewProps> = ({
                   type="button"
                   onClick={() => {
                     setProtocol(p.protocol);
+                    setDialect("auto");
                     setBaseUrl(p.base_url);
                     setModelId(p.placeholder_model);
                   }}
@@ -299,6 +309,8 @@ export const BaselinesManagerView: React.FC<BaselinesManagerViewProps> = ({
               </button>
             </div>
           </div>
+          <SamplingPolicyFields value={sampling} onChange={setSampling}/>
+          <DialectSelect label="官方接口参数约定" value={dialect} onChange={setDialect}/>
         </div>
       )}
 
@@ -364,6 +376,7 @@ export const BaselinesManagerView: React.FC<BaselinesManagerViewProps> = ({
                 </div>
 
                 <div className="flex flex-wrap gap-1.5 text-[11px]">
+                  {b.probe_revision!==BASELINE_PROBE_REVISION&&<span className="text-amber-300">旧版基准：可导出留存，需重新采集后用于新验真</span>}
                   {b.supports_logprobs && (
                     <span className="px-2 py-0.5 rounded-md bg-sky-500/15 text-sky-300">
                       已含 Logprobs 基线
@@ -385,7 +398,8 @@ export const BaselinesManagerView: React.FC<BaselinesManagerViewProps> = ({
               <div className="pt-3 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2">
                 <button
                   onClick={() => onSelectForAudit(b.id)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-600/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-600/30 transition cursor-pointer"
+                  disabled={b.probe_revision!==BASELINE_PROBE_REVISION}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-600/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-600/30 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   <Play className="w-3.5 h-3.5 fill-current" />
                   免配以此基准测新渠道

@@ -107,6 +107,7 @@ pub fn generate_probe_suite(
             );
             probes.push(CanonicalProbeRequest {
                 probe_id: format!("S1-D1-STYLE-{:02}", i + 1),
+                execution: None,
                 title: format!("词法微习惯与排版熵探针 #{}", i + 1),
                 stage: 1,
                 dimension: ProbeDimension::LexicalStyle,
@@ -133,6 +134,7 @@ pub fn generate_probe_suite(
             );
             probes.push(CanonicalProbeRequest {
                 probe_id: format!("S1-D1-TIE-{:02}", i + 1),
+                execution: None,
                 title: format!("T=0 平局决断与格式微指纹 #{}", i + 1),
                 stage: 1,
                 dimension: ProbeDimension::LexicalStyle,
@@ -176,6 +178,7 @@ pub fn generate_probe_suite(
                 );
                 probes.push(CanonicalProbeRequest {
                     probe_id: format!("S1-D3-TOK-{:02}", i + 1),
+                    execution: None,
                     title: format!("Tokenizer 计费斜率与多脚本校准 #{}", i + 1),
                     stage: 1,
                     dimension: ProbeDimension::TokenizerWrapper,
@@ -213,6 +216,7 @@ pub fn generate_probe_suite(
                 );
                 probes.push(CanonicalProbeRequest {
                     probe_id: format!("S1-D3-BPE-{:02}", i + 1),
+                    execution: None,
                     title: format!("BPE 子词字符边界拆解探针 #{}", i + 1),
                     stage: 1,
                     dimension: ProbeDimension::TokenizerWrapper,
@@ -243,6 +247,7 @@ pub fn generate_probe_suite(
                 );
                 probes.push(CanonicalProbeRequest {
                     probe_id: format!("S1-D3-WRAP-{:02}", i + 1),
+                    execution: None,
                     title: format!("隐藏前置提示词与省流压制嗅探 #{}", i + 1),
                     stage: 1,
                     dimension: ProbeDimension::TokenizerWrapper,
@@ -279,6 +284,7 @@ pub fn generate_probe_suite(
         );
         probes.push(CanonicalProbeRequest {
             probe_id: format!("S2-D2-LOGP-{:02}", i + 1),
+            execution: None,
             title: format!("Logprobs 顶层候选概率分布散度 #{}", i + 1),
             stage: 2,
             dimension: ProbeDimension::LogprobsDist,
@@ -315,6 +321,7 @@ pub fn generate_probe_suite(
         );
         probes.push(CanonicalProbeRequest {
             probe_id: format!("S2-D4-THINK-{:02}", i + 1),
+            execution: None,
             title: format!("原生思考链结构与预算缩放验真 #{}", i + 1),
             stage: 2,
             dimension: ProbeDimension::ThinkingChain,
@@ -391,6 +398,7 @@ pub fn generate_probe_suite(
             );
             probes.push(CanonicalProbeRequest {
                 probe_id: format!("S2-D5-CLIFF-{:02}", i + 1),
+                execution: None,
                 title: format!("多步符号状态追踪断崖探针 #{}", i + 1),
                 stage: 2,
                 dimension: ProbeDimension::CapabilityTool,
@@ -438,6 +446,7 @@ pub fn generate_probe_suite(
 
             probes.push(CanonicalProbeRequest {
                 probe_id: format!("S2-D5-TOOL-{:02}", i + 1),
+                execution: None,
                 title: format!("原生 Tool Calling 语法树保真探针 #{}", i + 1),
                 stage: 2,
                 dimension: ProbeDimension::CapabilityTool,
@@ -542,6 +551,7 @@ pub fn generate_probe_suite(
 
         probes.push(CanonicalProbeRequest {
             probe_id: format!("S3-D6-CTX-{:02}", i + 1),
+            execution: None,
             title: format!("多深水区 (15%/45%/75%/90%) 长上下文截断探针 #{}", i + 1),
             stage: 3,
             dimension: ProbeDimension::LongContextVision,
@@ -576,6 +586,7 @@ pub fn generate_probe_suite(
                 .to_string();
             probes.push(CanonicalProbeRequest {
                 probe_id: format!("S3-D6-VIS-{:02}", i + 1),
+                execution: None,
                 title: format!("程序化合成几何网格多模态视觉探针 #{}", i + 1),
                 stage: 3,
                 dimension: ProbeDimension::LongContextVision,

@@ -1,4 +1,6 @@
 import React, { useEffect, useState } from "react";
+import {DialectSelect,SamplingPolicyFields} from "./SamplingPolicyFields";
+import {DEFAULT_SAMPLING_POLICY,validateSamplingPolicy} from "../lib/sampling";
 import {
   CheckCircle2,
   Database,
@@ -21,6 +23,7 @@ import {
 } from "../lib/api";
 import type {
   AuditTier,
+  ApiDialect,
   BaselineReuseStrategy,
   ConnectionTestResult,
   EphemeralEndpointConfig,
@@ -83,6 +86,9 @@ export const AuditWizardView: React.FC<AuditWizardViewProps> = ({
   const [customSeed, setCustomSeed] = useState<string>("");
   const [reportTitle, setReportTitle] = useState<string>("");
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [sampling,setSampling]=useState(DEFAULT_SAMPLING_POLICY);
+  const [offDialect,setOffDialect]=useState<ApiDialect>("auto");
+  const [susDialect,setSusDialect]=useState<ApiDialect>("auto");
 
   useEffect(() => {
     if (preselectedBaselineId) {
@@ -100,6 +106,7 @@ export const AuditWizardView: React.FC<AuditWizardViewProps> = ({
   }, [preselectedBaselineId, baselines]);
 
   const selectedBaseline = baselines.find((b) => b.id === selectedBaselineId);
+  const effectiveSampling=refMode==="saved_baseline"?(selectedBaseline?.sampling??DEFAULT_SAMPLING_POLICY):sampling;
 
   const handleTestOfficial = async () => {
     if (!offBaseUrl.trim() || !offModelId.trim()) {
@@ -116,6 +123,7 @@ export const AuditWizardView: React.FC<AuditWizardViewProps> = ({
         base_url: offBaseUrl.trim(),
         model_id: offModelId.trim(),
         api_key: offApiKey,
+        options:{dialect:offDialect,sampling},
       };
       const res = await api.testConnection(cfg);
       setOffConnResult(res);
@@ -149,6 +157,7 @@ export const AuditWizardView: React.FC<AuditWizardViewProps> = ({
         base_url: susBaseUrl.trim(),
         model_id: susModelId.trim(),
         api_key: susApiKey,
+        options:{dialect:susDialect,sampling:effectiveSampling},
       };
       const res = await api.testConnection(cfg);
       setSusConnResult(res);
@@ -169,6 +178,8 @@ export const AuditWizardView: React.FC<AuditWizardViewProps> = ({
 
   const handleSubmit = async () => {
     setValidationError(null);
+    const policyError=validateSamplingPolicy(effectiveSampling);
+    if(policyError){setValidationError(policyError);return;}
     if (!susBaseUrl.trim() || !susModelId.trim()) {
       setValidationError("请完整填写右侧待测提供商的 Base URL 与模型 ID");
       return;
@@ -202,6 +213,7 @@ export const AuditWizardView: React.FC<AuditWizardViewProps> = ({
           base_url: susBaseUrl.trim(),
           model_id: susModelId.trim(),
           api_key: susApiKey,
+          options:{dialect:susDialect,sampling:effectiveSampling},
         },
         tier,
         enable_vision: enableVision,
@@ -226,6 +238,7 @@ export const AuditWizardView: React.FC<AuditWizardViewProps> = ({
             base_url: offBaseUrl.trim(),
             model_id: offModelId.trim(),
             api_key: offApiKey,
+            options:{dialect:offDialect,sampling},
           },
           baseline_save_name: baselineSaveName.trim() || null,
         },
@@ -235,6 +248,7 @@ export const AuditWizardView: React.FC<AuditWizardViewProps> = ({
           base_url: susBaseUrl.trim(),
           model_id: susModelId.trim(),
           api_key: susApiKey,
+          options:{dialect:susDialect,sampling},
         },
         tier,
         enable_vision: enableVision,
@@ -479,6 +493,7 @@ export const AuditWizardView: React.FC<AuditWizardViewProps> = ({
                         type="button"
                         onClick={() => {
                           setOffProtocol(p.protocol);
+                      setOffDialect("auto");
                           setOffBaseUrl(p.base_url);
                           setOffModelId(p.placeholder_model);
                           setSusModelId(p.placeholder_model);
@@ -773,7 +788,15 @@ export const AuditWizardView: React.FC<AuditWizardViewProps> = ({
         </div>
       </div>
 
-      {/* Bottom Audit Tier & Launch Panel */}
+      <div className="space-y-3">
+        <SamplingPolicyFields value={effectiveSampling} onChange={setSampling} locked={refMode==="saved_baseline"}/>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {refMode==="live_endpoint"&&<DialectSelect label="官方接口参数约定" value={offDialect} onChange={setOffDialect}/>}
+          <DialectSelect label="待测接口参数约定" value={susDialect} onChange={setSusDialect}/>
+        </div>
+      </div>
+
+      {/* 探测档位与启动操作 */}
       <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 space-y-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">

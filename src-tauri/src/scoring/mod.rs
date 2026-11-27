@@ -28,7 +28,7 @@ pub fn compare_trace_pair(
     official: &CanonicalTrace,
     suspect: &CanonicalTrace,
 ) -> PairScoreDetail {
-    if !official.is_usable() || !suspect.is_usable() {
+    if !official.is_usable() || !suspect.is_usable() || !crate::diagnostics::comparable(official,suspect) {
         return PairScoreDetail {
             raw_similarity: 0.0,
             js_divergence: None,
@@ -615,6 +615,9 @@ pub fn build_full_audit_report(
     let mut sniffer_suppressed_count = 0usize;
 
     for (rec, sus) in records.iter().zip(suspect_traces.iter()) {
+        let mut checked=sus.clone();
+        crate::diagnostics::enforce_comparable(&rec.official_primary,&mut checked);
+        let sus=&checked;
         let detail = compare_trace_pair(&rec.probe, &rec.official_primary, sus);
         let valid_pair = rec.official_primary.is_usable() && sus.is_usable();
         if detail.logprobs_fabricated {
@@ -777,22 +780,7 @@ pub fn build_full_audit_report(
         });
     }
 
-    let failed_requests = probe_items
-        .iter()
-        .filter(|p| p.suspect_trace.error.is_some())
-        .count();
-    if failed_requests * 3 > probe_items.len().max(1) {
-        red_lines.push(RedLineAlert {
-            code: "HIGH_ERROR_RATE".to_string(),
-            severity: "critical".to_string(),
-            title: "待测渠道请求失败率过高".to_string(),
-            evidence: format!(
-                "共 {}/{} 条探测请求失败，已排除其相似度；有效样本不足时不作一致性裁决。",
-                failed_requests,
-                probe_items.len()
-            ),
-        });
-    }
+    red_lines.extend(crate::diagnostics::failure_alerts(&probe_items));
 
     // Final Four-Tier Verdict Classification
     // 样本不足时保留轨迹供排错，但不把可用性故障解释成模型身份。
@@ -805,7 +793,7 @@ pub fn build_full_audit_report(
         && records.iter().filter(|r| r.probe.dimension != ProbeDimension::LogprobsDist)
             .all(|r| self_map.get(&r.probe.dimension).is_some_and(|mean| *mean > 0.0));
     let (verdict, verdict_summary) = if !enough_evidence {
-        (VerdictLevel::Inconclusive, format!("有效对照样本仅 {}/{} 条，证据不足，无法判断模型一致性。请检查鉴权、网络、协议及基准质量后重试。", valid_count, records.len()))
+        (VerdictLevel::Inconclusive, format!("有效对照样本仅 {}/{} 条，证据不足，无法判断模型一致性。请根据下方采样诊断核查预算、思考参数、接口响应及基准质量。", valid_count, records.len()))
     } else if hard_species_veto || calibrated_total < 75.0 {
         (
             VerdictLevel::SpoofedOrReplaced,

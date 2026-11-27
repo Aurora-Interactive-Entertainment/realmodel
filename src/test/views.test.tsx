@@ -7,6 +7,7 @@ import { BaselinesManagerView } from "../components/BaselinesManagerView";
 import { ReportsHistoryView } from "../components/ReportsHistoryView";
 import { LiveMonitorModal } from "../components/LiveMonitorModal";
 import { baseline, reportItem } from "./fixtures";
+import {DEFAULT_SAMPLING_POLICY} from "../lib/sampling";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn().mockResolvedValue(null) }));
 const ready = { ok: true, latency_ms: 10, model_echo: "fixture", supports_streaming: true, supports_logprobs: true, supports_native_thinking: true, message: "连接成功" };
@@ -20,6 +21,27 @@ const fillSuspect = () => {
 beforeEach(() => {
   vi.restoreAllMocks();
   vi.spyOn(window, "confirm").mockReturnValue(true);
+});
+
+it("预算策略在实时两端共享，基准复用锁定原策略，非法预算不会发请求",async()=>{
+  const launch=vi.fn().mockResolvedValue(undefined);
+  const view=render(<AuditWizardView baselines={[]} onLaunchAudit={launch} onJumpToBaselines={vi.fn()}/>);
+  fillSuspect();
+  fireEvent.change(screen.getByLabelText("首次总输出预算"),{target:{value:"0"}});
+  click("开始同源验真并生成模型报告");expect(launch).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText("首次总输出预算"),{target:{value:"16384"}});
+  fireEvent.change(screen.getByLabelText("思考模式"),{target:{value:"enabled"}});
+  fireEvent.change(screen.getByLabelText("待测接口参数约定"),{target:{value:"deep_seek"}});
+  click("开始同源验真并生成模型报告");
+  await waitFor(()=>expect(launch).toHaveBeenCalledOnce());
+  expect(launch.mock.calls[0][0].suspect.options).toMatchObject({dialect:"deep_seek",sampling:{reasoning_mode:"enabled",initial_output_tokens:16384}});
+  expect(launch.mock.calls[0][0].official.endpoint.options.sampling).toEqual(launch.mock.calls[0][0].suspect.options.sampling);
+  const sampling={...DEFAULT_SAMPLING_POLICY,initial_output_tokens:32768};
+  view.rerender(<AuditWizardView baselines={[baseline({sampling})]} preselectedBaselineId="base-1" onLaunchAudit={launch} onJumpToBaselines={vi.fn()}/>);
+  expect(screen.getByLabelText("首次总输出预算").matches(":disabled")).toBe(true);
+  click("开始同源验真并生成模型报告");
+  await waitFor(()=>expect(launch).toHaveBeenCalledTimes(2));
+  expect(launch.mock.calls[1][0].suspect.options.sampling).toEqual(sampling);
 });
 
 it("实时验真校验字段、传递配置并在成功后清空密钥", async () => {

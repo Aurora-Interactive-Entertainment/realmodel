@@ -1,4 +1,5 @@
 import React, { useMemo, useRef, useState } from "react";
+import {TraceDiagnosticsPanel} from "./TraceDiagnosticsPanel";
 import { toPng } from "html-to-image";
 import {
   AlertOctagon,
@@ -686,6 +687,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
                             </span>
                           </div>
 
+                          <TraceDiagnosticsPanel trace={item.official_trace}/>
                           {item.official_trace.thinking_text && (
                             <div className="bg-slate-950 border border-dashed border-violet-500/30 rounded-lg p-2.5">
                               <div className="text-[10px] font-semibold text-violet-300 mb-1">
@@ -725,6 +727,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
                             </span>
                           </div>
 
+                          <TraceDiagnosticsPanel trace={item.suspect_trace}/>
                           {item.suspect_trace.thinking_text && (
                             <div className="bg-slate-950 border border-dashed border-violet-500/30 rounded-lg p-2.5">
                               <div className="text-[10px] font-semibold text-violet-300 mb-1">
@@ -750,15 +753,14 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
                             </div>
                           )}
 
-                          {item.suspect_trace.error ? (
+                          {item.suspect_trace.error && (
                             <div className="text-rose-400 font-mono text-xs">
-                              请求错误: {item.suspect_trace.error}
+                              样本未参与评分: {item.suspect_trace.error}
                             </div>
-                          ) : (
+                          )}
                             <pre className="whitespace-pre-wrap font-mono text-xs text-slate-200 max-h-60 overflow-y-auto">
                               {item.suspect_trace.text || "(空正文)"}
                             </pre>
-                          )}
                         </div>
                       </div>
                     </div>

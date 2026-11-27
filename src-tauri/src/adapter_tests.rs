@@ -16,6 +16,7 @@ async fn all_protocols_preserve_text_thinking_tools_images_and_usage() {
     let client = build_system_http_client();
     for protocol in PROTOCOLS {
         for mut probe in probes().into_iter().filter(|p| p.thinking_budget.is_some() || !p.tools.is_empty() || p.image_png_base64.is_some()) {
+            probe.thinking_budget=Some(1024);
             probe.system_prompt = Some("协议契约测试".into());
             let mut trace = answer_for(&probe);
             trace.thinking_text = Some("保留中文思考过程🙂".into());
@@ -65,7 +66,7 @@ async fn optional_parameter_fallback_is_bounded_and_connection_reports_success()
         let expected = answer_for(&probe);
         let server = MockServer::start(move |body| {
             let optional = body.get("temperature").is_some() && protocol != ProtocolType::AnthropicMessages && protocol != ProtocolType::GeminiNative
-                || body.get("thinking").is_some() || body.pointer("/generationConfig/thinkingConfig").is_some();
+                || body.pointer("/generationConfig/responseLogprobs").is_some();
             if optional { MockResponse {status:400,body:"unsupported parameter".into(),content_type:"application/json",delay_ms:0} }
             else { MockResponse::sse(stream_response(protocol,&expected)) }
         }).await;
@@ -85,7 +86,8 @@ async fn chat_and_anthropic_nonstream_fallbacks_preserve_structure() {
         (ProtocolType::AnthropicMessages,json!({"content":[{"type":"text","text":"有效正文"},{"type":"thinking","thinking":"原生思考"},{"type":"tool_use","name":"tool","input":{"ok":true}}],"stop_reason":"end_turn","usage":{"input_tokens":12,"output_tokens":8}}))
     ] {
         let server = MockServer::start(move |_| MockResponse {status:200,body:body.to_string(),content_type:"application/json",delay_ms:0}).await;
-        let trace = execute_probe_with_retry(&client,&server.endpoint(protocol),&probes()[0]).await;
+        let mut probe=probes()[0].clone();probe.thinking_budget=Some(1024);
+        let trace = execute_probe_with_retry(&client,&server.endpoint(protocol),&probe).await;
         assert_eq!(trace.text,"有效正文");
         assert_eq!(trace.thinking_text.as_deref(),Some("原生思考"));
         assert_eq!(trace.tool_calls[0].arguments_json.as_ref().unwrap()["ok"],true);

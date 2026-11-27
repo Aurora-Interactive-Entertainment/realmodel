@@ -96,6 +96,7 @@ async fn cross_protocol_audit_and_baseline_reuse_persist_no_credentials() {
     let report = execute_full_audit(request,&store,&cancel,|_| {}).await.unwrap();
     assert_eq!(report.verdict,VerdictLevel::Authentic, "{}", report.verdict_summary);
     assert!(report.calibrated_similarity > 95.0);
+    assert!(!report.red_line_alerts.iter().any(|alert|alert.code=="SAMPLING_PARAMETER_MISMATCH"),"跨协议采样应继承官方实际采用的温度");
     let official_calls = official.requests.lock().unwrap().len();
     let request = StartAuditRequest { report_title:None,
         official:OfficialReferenceInput::SavedBaseline {baseline_id:report.baseline_id.clone(),strategy:BaselineReuseStrategy::SnapshotLock},

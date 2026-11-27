@@ -113,6 +113,8 @@ impl std::fmt::Debug for EphemeralSecret {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct EphemeralEndpointConfig {
+    #[serde(default)]
+    pub options: crate::execution::EndpointOptions,
     pub label: String,
     pub protocol: ProtocolType,
     pub base_url: String,
@@ -210,6 +212,8 @@ pub enum ProbeRubric {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CanonicalProbeRequest {
+    #[serde(default)]
+    pub execution: Option<crate::execution::ExecutionPlan>,
     pub probe_id: String,
     pub title: String,
     pub stage: u8, // 1, 2, or 3
@@ -224,11 +228,6 @@ pub struct CanonicalProbeRequest {
     pub thinking_budget: Option<u32>,
     pub tools: Vec<ToolDefinitionSpec>,
     pub rubric: ProbeRubric,
-}
-
-impl CanonicalProbeRequest {
-    /// 输出上限包含思考 token，为最终答案保留探针原定预算。
-    pub fn output_budget(&self) -> u32 { self.max_tokens.saturating_add(self.thinking_budget.unwrap_or(0)) }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -275,6 +274,8 @@ pub struct StreamTiming {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct CanonicalTrace {
     #[serde(default)]
+    pub diagnostics: crate::diagnostics::TraceDiagnostics,
+    #[serde(default)]
     pub streamed: bool,
     pub text: String,
     pub thinking_text: Option<String>,
@@ -291,7 +292,7 @@ pub struct CanonicalTrace {
 impl CanonicalTrace {
     /// 思考片段、空正文和错误响应都不能单独作为完成任务的证据。
     pub fn is_usable(&self) -> bool {
-        self.error.is_none() && (!self.text.trim().is_empty() || self.tool_calls.iter().any(|call|
+        self.error.is_none() && self.diagnostics.failure_kind.is_none() && (!self.text.trim().is_empty() || self.tool_calls.iter().any(|call|
             !call.name.trim().is_empty() && call.arguments_json.as_ref().is_some_and(|v| v.is_object())))
     }
 }
@@ -306,6 +307,8 @@ pub struct DimensionSelfBaseline {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OfficialBaselineSummary {
+    #[serde(default)]
+    pub sampling: crate::execution::SamplingPolicy,
     #[serde(default)]
     pub probe_revision: u32,
     pub id: String,

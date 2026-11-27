@@ -3,6 +3,7 @@ pub mod gemini;
 pub mod openai_chat;
 pub mod openai_responses;
 pub mod sse;
+mod transport;
 
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -123,6 +124,7 @@ pub struct AdapterCallError {
     pub status: Option<u16>,
     pub retryable: bool,
     pub message: String,
+    pub diagnostics: Box<crate::diagnostics::TraceDiagnostics>,
 }
 
 pub async fn execute_probe_with_retry(
@@ -133,48 +135,74 @@ pub async fn execute_probe_with_retry(
     if let Err(error) = crate::baseline::validate_endpoint(endpoint) {
         return CanonicalTrace { error: Some(error), ..Default::default() };
     }
-    let max_retries = 2u8;
-    let mut attempt = 0u8;
-
+    use crate::{diagnostics::{self, AttemptDiagnostic, FailureKind},execution::{ApiDialect,ExecutionPlan,ReasoningMode}};
+    let mut probe=probe.clone();
+    let mut plan=match ExecutionPlan::for_probe(endpoint,&probe) {
+        Ok(plan)=>plan,Err(error)=>return CanonicalTrace {error:Some(error),..Default::default()},
+    };
+    const MAX_NETWORK_RETRIES:u8=2;
+    const RETRY_DELAY_MS:u64=750;
+    let mut network_retries=0u8;
+    let mut budget_retries=0u8;
+    let mut history=Vec::new();
     loop {
+        probe.execution=Some(plan.clone());
+        let started=std::time::Instant::now();
         let res = match endpoint.protocol {
-            ProtocolType::OpenAiChat => openai_chat::run_probe(client, endpoint, probe).await,
+            ProtocolType::OpenAiChat => openai_chat::run_probe(client, endpoint, &probe).await,
             ProtocolType::OpenAiResponses => {
-                openai_responses::run_probe(client, endpoint, probe).await
+                openai_responses::run_probe(client, endpoint, &probe).await
             }
-            ProtocolType::AnthropicMessages => anthropic::run_probe(client, endpoint, probe).await,
-            ProtocolType::GeminiNative => gemini::run_probe(client, endpoint, probe).await,
+            ProtocolType::AnthropicMessages => anthropic::run_probe(client, endpoint, &probe).await,
+            ProtocolType::GeminiNative => gemini::run_probe(client, endpoint, &probe).await,
         };
-
-        match res {
-            Ok(mut trace) => {
-                trace.timing.retry_count = attempt;
-                redact_credentials(&mut trace, endpoint.api_key.0.trim());
-                postprocess_trace(&mut trace, probe);
-                if trace.error.is_some() { return trace; }
-                if !trace.is_usable() {
-                    trace.error = Some("响应缺少有效正文或完整工具调用".into());
-                } else if trace.finish_reason.is_none() {
-                    trace.error = Some("响应未包含正常结束标记".into());
-                } else if !matches!(trace.finish_reason.as_deref(), Some("stop" | "end_turn" | "tool_calls" | "function_call" | "stop_sequence" | "completed" | "STOP")) {
-                    trace.error = Some("输出被截断或拦截，不能作为有效验真样本".into());
-                }
-                return trace;
+        let (mut trace,transient)=match res {
+            Ok(trace)=>(trace,false),
+            Err(error)=>(CanonicalTrace {error:Some(error.message),diagnostics:*error.diagnostics,..Default::default()},error.retryable),
+        };
+        trace.timing.total_ms=started.elapsed().as_secs_f64()*1000.0;
+        postprocess_trace(&mut trace,&probe);
+        if trace.error.is_none() {
+            // 必须先识别截断：只有思考、没有答案的响应同样可能是预算耗尽。
+            let failure=match trace.finish_reason.as_deref() {
+                Some("length"|"max_tokens"|"MAX_TOKENS")=>Some(FailureKind::BudgetExhausted),
+                Some("content_filter"|"SAFETY"|"RECITATION")=>Some(FailureKind::ContentFiltered),
+                Some("stop"|"end_turn"|"tool_calls"|"function_call"|"stop_sequence"|"completed"|"STOP")=>None,
+                _=>Some(FailureKind::Protocol),
+            };
+            if let Some(kind)=failure {
+                let reason=trace.finish_reason.clone();diagnostics::set_failure(&mut trace,kind,reason.as_deref());
+            } else if !trace.is_usable() {diagnostics::set_failure(&mut trace,FailureKind::EmptyResponse,None);}
+        }
+        if (trace.error.is_none() || trace.diagnostics.failure_kind==Some(FailureKind::BudgetExhausted))
+            && (trace.usage.output_tokens.is_some_and(|n|n>plan.output_tokens)
+            || plan.reasoning_mode==ReasoningMode::Disabled && (trace.usage.reasoning_tokens.unwrap_or(0)>0 || trace.thinking_text.as_ref().is_some_and(|t|!t.is_empty()))) {
+            diagnostics::set_failure(&mut trace,FailureKind::ParameterMismatch,None);
+        }
+        redact_credentials(&mut trace,endpoint.api_key.0.trim());
+        let d=&trace.diagnostics;
+        history.push(AttemptDiagnostic {request:d.request.clone(),failure_kind:d.failure_kind,http_status:d.http_status,
+            terminal_event:d.terminal_event.clone(),termination_reason:d.termination_reason.clone(),usage:trace.usage.clone(),timing:trace.timing.clone()});
+        let kind=trace.diagnostics.failure_kind;
+        let invalid_params=matches!(trace.diagnostics.http_status,Some(400|422));
+        if kind!=Some(FailureKind::CredentialsReflected) {
+            if kind==Some(FailureKind::BudgetExhausted) && budget_retries<plan.sampling.max_budget_retries && plan.grow() {
+                budget_retries+=1;continue;
             }
-            Err(err) => {
-                if err.retryable && attempt < max_retries {
-                    attempt += 1;
-                    let backoff_ms = 750u64 * (1u64 << attempt);
-                    tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
-                    continue;
-                }
-                let mut failed = CanonicalTrace::default();
-                failed.timing.retry_count = attempt;
-                failed.error = Some(err.message);
-                postprocess_trace(&mut failed, probe);
-                return failed;
+            if invalid_params && !plan.omit_optional {plan.omit_optional=true;continue;}
+            if endpoint.protocol==ProtocolType::OpenAiChat && plan.dialect==ApiDialect::OpenAi
+                && (invalid_params || kind==Some(FailureKind::ParameterMismatch) && trace.usage.output_tokens.is_some_and(|n|n>plan.output_tokens)) {
+                plan.dialect=ApiDialect::LegacyChat;continue;
+            }
+            if (transient || matches!(kind,Some(FailureKind::Network|FailureKind::RateLimited))) && network_retries<MAX_NETWORK_RETRIES {
+                network_retries+=1;
+                tokio::time::sleep(Duration::from_millis(RETRY_DELAY_MS*(1<<network_retries))).await;
+                continue;
             }
         }
+        trace.timing.retry_count=history.len().saturating_sub(1) as u8;
+        trace.diagnostics.attempts=history;
+        return trace;
     }
 }
 
@@ -198,6 +226,7 @@ fn redact_credentials(trace: &mut CanonicalTrace, secret: &str) {
             error: Some("响应回显当前 API Key，已丢弃全部响应内容并排除此样本".into()),
             ..Default::default()
         };
+        trace.diagnostics.failure_kind=Some(crate::diagnostics::FailureKind::CredentialsReflected);
     }
 }
 
@@ -295,6 +324,7 @@ pub async fn test_endpoint_connection(
     let client = build_system_http_client();
     let ping_probe = CanonicalProbeRequest {
         probe_id: "conn-ping".to_string(),
+        execution: None,
         title: "连通性与能力快检".to_string(),
         stage: 1,
         dimension: ProbeDimension::LexicalStyle,

@@ -115,6 +115,10 @@ pub fn render_markdown_report(r: &AuditReport) -> String {
                 .collect::<String>()
                 .replace('\n', " ")
         ));
+        for (label,trace) in [("官方",&item.official_trace),("待测",&item.suspect_trace)] {
+            md.push_str(&format!("- **{label}采样状态**：{}\n\n<details><summary>{label}采样参数与重试诊断</summary><pre>{}</pre></details>\n\n",
+                esc_html(trace.error.as_deref().unwrap_or("完成")),esc_html(&serde_json::to_string_pretty(&trace.diagnostics).unwrap_or_default())));
+        }
     }
 
     md
@@ -258,11 +262,11 @@ pub fn render_standalone_html_report(r: &AuditReport) -> String {
                     <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
                         <div style="background:#0b1120;border:1px solid #1e293b;border-radius:8px;padding:10px;">
                             <div style="font-size:12px;color:#34d399;font-weight:700;margin-bottom:6px;">官方基准响应 (TTFT {:.0}ms · In {:?} / Out {:?})</div>
-                            {}{}<div style="white-space:pre-wrap;font-size:12px;color:#e2e8f0;">{}</div>
+                            {}{}<div style="white-space:pre-wrap;font-size:12px;color:#e2e8f0;">{}</div>{}
                         </div>
                         <div style="background:#0b1120;border:1px solid #1e293b;border-radius:8px;padding:10px;">
                             <div style="font-size:12px;color:#f59e0b;font-weight:700;margin-bottom:6px;">待测渠道响应 (TTFT {:.0}ms · In {:?} / Out {:?})</div>
-                            {}{}<div style="white-space:pre-wrap;font-size:12px;color:#e2e8f0;">{}</div>
+                            {}{}<div style="white-space:pre-wrap;font-size:12px;color:#e2e8f0;">{}</div>{}
                         </div>
                     </div>
                 </div>
@@ -282,21 +286,14 @@ pub fn render_standalone_html_report(r: &AuditReport) -> String {
             off_think,
             off_tools,
             esc_html(&p.official_trace.text.chars().take(1200).collect::<String>()),
+            trace_diagnostics_html(&p.official_trace),
             p.suspect_trace.timing.ttft_ms,
             p.suspect_trace.usage.input_tokens,
             p.suspect_trace.usage.output_tokens,
             sus_think,
             sus_tools,
-            esc_html(
-                p.suspect_trace
-                    .error
-                    .as_deref()
-                    .unwrap_or(&p.suspect_trace.text)
-                    .chars()
-                    .take(1200)
-                    .collect::<String>()
-                    .as_str()
-            )
+            esc_html(&format!("{}\n{}",p.suspect_trace.error.as_deref().unwrap_or_default(),p.suspect_trace.text.chars().take(1200).collect::<String>())),
+            trace_diagnostics_html(&p.suspect_trace)
         ));
     }
 
@@ -429,6 +426,11 @@ function filterCards(mode, btn) {{
         probe_total = r.probe_items.len(),
         diffs_html = diffs_html,
     )
+}
+
+fn trace_diagnostics_html(trace:&crate::models::CanonicalTrace)->String {
+    format!("<details><summary>采样参数与重试诊断</summary><pre style=\"white-space:pre-wrap;overflow-wrap:anywhere\">{}</pre></details>",
+        esc_html(&serde_json::to_string_pretty(&trace.diagnostics).unwrap_or_default()))
 }
 
 fn build_radar_svg(r: &AuditReport) -> String {

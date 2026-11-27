@@ -38,7 +38,7 @@ it("报告展示两端证据，支持维度、异常与聚类筛选", () => {
   fireEvent.change(screen.getByRole("combobox"),{target:{value:"all"}});
   click("全部样本"); click(/p2.*工具探针/);
   view.rerender(<ReportDetailView report={report({tokenizer_regression:null,probe_items:[probe({full_prompt:"短题目",calibrated_similarity:80,official_trace:trace({text:"",thinking_text:null,tool_calls:[]}),suspect_trace:trace({error:"请求失败",thinking_text:null,tool_calls:[],timing:{...trace().timing,is_pseudo_stream:true}})})]})} onBack={back} />);
-  click(/p1.*词法探针/); expect(screen.getByText("请求错误: 请求失败")).toBeTruthy();
+  click(/p1.*词法探针/); expect(screen.getByText("样本未参与评分: 请求失败")).toBeTruthy();
   click("返回列表"); expect(back).toHaveBeenCalledOnce();
 });
 

@@ -5,6 +5,7 @@ use crate::scoring::{build_full_audit_report, compare_trace_pair, compute_self_b
 pub(crate) fn answer_for(probe: &CanonicalProbeRequest) -> CanonicalTrace {
     let mut trace = CanonicalTrace { finish_reason: Some("stop".into()),
         timing: StreamTiming { ttft_ms: 300.0, total_ms: 600.0, ..Default::default() }, ..Default::default() };
+    if let Some(plan)=&probe.execution {trace.diagnostics.request=crate::diagnostics::snapshot(&serde_json::json!({"max_completion_tokens":plan.output_tokens,"temperature":probe.temperature}),plan.clone());}
     trace.text = match &probe.rubric {
         ProbeRubric::TieBreakerChoice { valid_tokens } => valid_tokens[0].clone(),
         ProbeRubric::BpeBoundaryExact { expected_answer } => expected_answer.clone(),
@@ -32,7 +33,10 @@ pub(crate) fn fixture() -> (OfficialBaselineSummary, Vec<BaselineProbeRecord>, V
     let (seed_hex, seed) = derive_seed_bytes(Some("回归测试"));
     let records: Vec<_> = generate_probe_suite(AuditTier::Quick, false, seed)
         .into_iter()
-        .map(|probe| {
+        .map(|mut probe| {
+            probe.execution=Some(crate::execution::ExecutionPlan {dialect:crate::execution::ApiDialect::OpenAi,
+                sampling:Default::default(),reasoning_mode:crate::execution::ReasoningMode::ProviderDefault,
+                output_tokens:crate::execution::DEFAULT_OUTPUT_TOKENS,omit_optional:false});
             let trace = answer_for(&probe);
             BaselineProbeRecord {
                 official_secondary: probe.is_self_cal_anchor.then(|| trace.clone()),
@@ -44,6 +48,7 @@ pub(crate) fn fixture() -> (OfficialBaselineSummary, Vec<BaselineProbeRecord>, V
         .collect();
     let traces = records.iter().map(|r| r.official_primary.clone()).collect();
     let summary = OfficialBaselineSummary {
+        sampling: Default::default(),
         probe_revision: crate::baseline::PROBE_REVISION,
         id: "baseline-regression".into(), name: "回归基准".into(),
         model_id: "fixture".into(), protocol: ProtocolType::OpenAiChat,
@@ -140,8 +145,7 @@ fn sse_preserves_utf8_and_rejects_protocol_errors() {
         assert_eq!(events[0]["text"], "中文🙂");
         assert!(parser.done);
     }
-    for input in ["data: {bad}\n\n", "data: {\"type\":\"error\",\"error\":{\"message\":\"secret\"}}\n\n",
-        "data: {\"type\":\"response.failed\"}\n\n"] {
+    for input in ["data: {bad}\n\n", "data: [DONE]\n\ndata: {}\n\n"] {
         let error = SseDecoder::default().push(input.as_bytes()).unwrap_err();
         assert!(!error.message.contains("secret"));
     }

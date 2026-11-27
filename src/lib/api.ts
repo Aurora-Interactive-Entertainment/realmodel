@@ -57,7 +57,7 @@ export const OFFICIAL_PRESETS: OfficialVendorPreset[] = [
     name: "DeepSeek 官方",
     protocol: "open_ai_chat",
     base_url: "https://api.deepseek.com/v1",
-    placeholder_model: "deepseek-reasoner",
+    placeholder_model: "deepseek-flash",
   },
   {
     id: "qwen",
@@ -102,7 +102,7 @@ export const TIER_META: Record<
 > = {
   quick: {
     title: "Quick 快速摸底",
-    subtitle: "约 18 条核心短探针 · 30~60 秒 · 快速识破模型替换与假协议",
+    subtitle: "约 18 条核心探针 · 耗时与用量取决于思考模式及预算",
     badge: "省流极速",
   },
   standard: {
@@ -166,7 +166,7 @@ export function formatReportScore(report: Pick<AuditReport, "verdict" | "calibra
   return report.verdict === "inconclusive" ? "无法判断" : `${report.calibrated_similarity.toFixed(1)}%`;
 }
 
-export const BASELINE_PROBE_REVISION = 2;
+export const BASELINE_PROBE_REVISION = 3;
 
 export const api = {
   testConnection: (endpoint: EphemeralEndpointConfig) =>

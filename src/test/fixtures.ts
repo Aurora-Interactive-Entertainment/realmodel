@@ -1,7 +1,7 @@
 import type { AuditReport, AuditReportListItem, CanonicalTrace, OfficialBaselineSummary, ProbeComparisonItem } from "../types";
 
 export function baseline(overrides: Partial<OfficialBaselineSummary> = {}): OfficialBaselineSummary {
-  return { id: "base-1", probe_revision: 2, name: "测试基准", model_id: "fixture-model", protocol: "open_ai_chat",
+  return { id: "base-1", probe_revision: 3, name: "测试基准", model_id: "fixture-model", protocol: "open_ai_chat",
     tier: "standard", enable_vision: true, seed_hex: "abcdef", created_at: "2026-11-27", probe_count: 48,
     supports_logprobs: true, supports_native_thinking: true, self_baselines: [], ...overrides };
 }

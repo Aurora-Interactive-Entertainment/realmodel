@@ -196,7 +196,7 @@ impl AppStorage {
         }
 
         Ok(PortableBaselineBundle {
-            format_version: crate::baseline::BASELINE_FORMAT.to_string(),
+            format_version: format!("realmodel.baseline.v{}", summary.probe_revision),
             exported_at: chrono::Local::now().to_rfc3339(),
             summary,
             probes,

@@ -8,6 +8,8 @@ pub mod scoring;
 pub mod storage;
 pub mod baseline;
 pub mod tasks;
+pub mod execution;
+pub mod diagnostics;
 
 #[cfg(test)]
 mod tests;
@@ -21,6 +23,8 @@ mod lifecycle_tests;
 mod adapter_tests;
 #[cfg(test)]
 mod domain_tests;
+#[cfg(test)]
+mod budget_tests;
 
 use std::sync::Arc;
 
