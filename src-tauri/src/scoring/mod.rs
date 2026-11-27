@@ -616,6 +616,7 @@ pub fn build_full_audit_report(
 
     for (rec, sus) in records.iter().zip(suspect_traces.iter()) {
         let detail = compare_trace_pair(&rec.probe, &rec.official_primary, sus);
+        let valid_pair = rec.official_primary.is_usable() && sus.is_usable();
         if detail.logprobs_fabricated {
             any_fake_logprobs = true;
         }
@@ -626,7 +627,7 @@ pub fn build_full_audit_report(
             sniffer_suppressed_count += 1;
         }
 
-        if rec.probe.dimension == ProbeDimension::ThinkingChain {
+        if valid_pair && rec.probe.dimension == ProbeDimension::ThinkingChain {
             if rec.official_primary.has_native_thinking_block {
                 off_native_thinking_count += 1;
             }
@@ -638,7 +639,7 @@ pub fn build_full_audit_report(
             }
         }
 
-        if matches!(rec.probe.rubric, ProbeRubric::NativeToolCall { .. }) {
+        if valid_pair && matches!(rec.probe.rubric, ProbeRubric::NativeToolCall { .. }) {
             if !rec.official_primary.tool_calls.is_empty() {
                 off_native_tool_count += 1;
             }
@@ -681,6 +682,13 @@ pub fn build_full_audit_report(
 
     // Evaluate Hard-Veto Red Lines
     let mut red_lines: Vec<RedLineAlert> = Vec::new();
+    if valid_items.len() < probe_items.len() {
+        red_lines.push(RedLineAlert {
+            code: "PARTIAL_EVIDENCE".into(), severity: "warning".into(),
+            title: "部分探针未获得有效证据".into(),
+            evidence: format!("仅 {}/{} 条探针具有有效的两端响应。失败或空响应未参与评分及能力缺失判据，对应能力尚未完成验证。",valid_items.len(),probe_items.len()),
+        });
+    }
     let mut hard_species_veto = false;
     let mut wrapper_or_cap_veto = false;
 

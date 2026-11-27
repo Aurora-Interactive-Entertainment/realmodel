@@ -71,6 +71,18 @@ fn failed_requests_must_not_prove_model_replacement() {
 }
 
 #[test]
+fn failed_tool_requests_must_not_be_classified_as_missing_capability() {
+    let (summary, records, mut traces) = fixture();
+    for (record, trace) in records.iter().zip(&mut traces) {
+        if !record.probe.tools.is_empty() { *trace = CanonicalTrace { error: Some("连接超时".into()), ..Default::default() }; }
+    }
+    let result = report(&summary,&records,&traces);
+    assert_eq!(result.verdict,VerdictLevel::Authentic);
+    assert!(!result.red_line_alerts.iter().any(|alert|alert.code=="NATIVE_TOOL_MISSING"));
+    assert!(result.red_line_alerts.iter().any(|alert|alert.code=="PARTIAL_EVIDENCE"));
+}
+
+#[test]
 fn empty_responses_must_not_prove_authenticity() {
     let (summary, mut records, _) = fixture();
     for record in &mut records { record.official_primary = CanonicalTrace::default(); }
