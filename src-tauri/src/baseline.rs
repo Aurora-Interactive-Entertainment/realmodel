@@ -51,7 +51,7 @@ pub fn validate_bundle(bundle: &mut PortableBaselineBundle) -> Result<(), String
         }
         let plan=p.execution.as_ref().ok_or("基准缺少实际采样参数，请重新采集")?;
         if plan.sampling!=bundle.summary.sampling || plan.output_tokens<plan.sampling.initial_output_tokens
-            || plan.output_tokens<p.max_tokens
+            || plan.output_tokens<crate::execution::required_output(p,plan.reasoning_mode)
             || plan.output_tokens>plan.sampling.max_output_tokens || record.official_primary.diagnostics.request.plan.as_ref()!=Some(plan)
             || crate::diagnostics::temperature(&record.official_primary).is_some_and(|t|t!=p.temperature)
             || record.official_primary.usage.output_tokens.is_some_and(|n|n>plan.output_tokens) {

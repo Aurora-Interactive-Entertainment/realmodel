@@ -26,6 +26,7 @@ export interface SamplingPolicy {
   max_budget_retries:number;
 }
 export interface ExecutionPlan {
+  budget_retry_mode?:"adaptive"|"fixed_reference";
   dialect:ApiDialect;
   sampling:SamplingPolicy;
   reasoning_mode:ReasoningMode;
@@ -34,6 +35,7 @@ export interface ExecutionPlan {
 }
 export interface RequestSnapshot {plan?:ExecutionPlan|null;parameters:unknown}
 export interface TraceDiagnostics {
+  logprobs?:{requested:boolean;parsed_tokens:number;malformed?:boolean;observed_tokens:Record<string,number>}|null;
   request:RequestSnapshot;
   failure_kind?:string|null;
   http_status?:number|null;
@@ -216,6 +218,8 @@ export interface DimensionScore {
 }
 
 export interface ProbeComparisonItem {
+  scoring_status?:ScoringStatus|null;
+  scoring_note?:string|null;
   probe_id: string;
   title: string;
   stage: number;
@@ -233,6 +237,8 @@ export interface ProbeComparisonItem {
 }
 
 export interface AuditReport {
+  scoring_revision?:number;
+  evidence_summary?:EvidenceSummary;
   id: string;
   report_title: string;
   created_at: string;
@@ -262,7 +268,11 @@ export interface AuditReport {
   probe_items: ProbeComparisonItem[];
 }
 
+export type ScoringStatus="scored"|"request_failed"|"parameter_mismatch"|"empty_response"|"missing_logprobs"|"invalid_logprobs"|"missing_calibration";
+export type EvidenceSummary=Record<ScoringStatus|"total",number>;
+
 export interface AuditReportListItem {
+  scoring_revision?:number;
   id: string;
   report_title: string;
   created_at: string;

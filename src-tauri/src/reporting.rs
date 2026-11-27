@@ -1,4 +1,14 @@
-use crate::{diagnostics::{temperature,FailureKind},models::{CanonicalTrace,ProbeComparisonItem,ProbeDimension}};
+use crate::{diagnostics::{temperature,FailureKind},models::{CanonicalTrace,ProbeComparisonItem}};
+
+pub fn legacy_statistics(report:&crate::models::AuditReport)->bool {report.scoring_revision<crate::evidence::SCORING_REVISION}
+
+pub fn visible_alerts(report:&crate::models::AuditReport)->impl Iterator<Item=&crate::models::RedLineAlert> {
+    report.red_line_alerts.iter().filter(move |a|!legacy_statistics(report)||a.code!="PARTIAL_EVIDENCE")
+}
+
+pub fn clustering_note(report:&crate::models::AuditReport)->&str {
+    if legacy_statistics(report) {"历史聚类未按当前证据资格重算，不作为当前规则下的结论展示。"} else {&report.dilution.summary}
+}
 
 #[derive(PartialEq)]
 enum RequestStatus {Completed,Incomparable,Failed,Unknown}
@@ -17,9 +27,7 @@ pub fn request_label(trace:&CanonicalTrace)->&'static str {
 }
 
 pub fn score_available(item:&ProbeComparisonItem)->bool {
-    item.official_trace.is_usable()&&item.suspect_trace.is_usable()
-        && request_status(&item.official_trace)==RequestStatus::Completed && request_status(&item.suspect_trace)==RequestStatus::Completed
-        && (item.dimension!=ProbeDimension::LogprobsDist||!item.official_trace.logprobs.is_empty()&&!item.suspect_trace.logprobs.is_empty())
+    crate::evidence::is_scorable(item)
 }
 
 pub fn score_label(item:&ProbeComparisonItem)->String {
@@ -27,10 +35,16 @@ pub fn score_label(item:&ProbeComparisonItem)->String {
 }
 
 pub fn comparison_label(item:&ProbeComparisonItem)->&'static str {
-    if [&item.official_trace,&item.suspect_trace].iter().any(|trace|trace.diagnostics.failure_kind==Some(FailureKind::ParameterMismatch)) {return "采样条件不一致，未评分";}
-    if request_status(&item.official_trace)!=RequestStatus::Completed || request_status(&item.suspect_trace)!=RequestStatus::Completed {return "采样未完成，无法比较";}
-    if !item.official_trace.is_usable() || !item.suspect_trace.is_usable() {return "没有有效回答，未评分";}
-    if !score_available(item) {return "概率证据不足，未评分";}
+    use crate::evidence::ScoringStatus;
+    match crate::evidence::status(item) {
+        ScoringStatus::ParameterMismatch=>return "采样条件不一致，未评分",
+        ScoringStatus::RequestFailed=>return "采样未完成，无法比较",
+        ScoringStatus::EmptyResponse=>return "没有有效回答，未评分",
+        ScoringStatus::MissingLogprobs=>return "概率证据不足，未评分",
+        ScoringStatus::InvalidLogprobs=>return "概率数据不合法，未评分",
+        ScoringStatus::MissingCalibration=>return "缺少有效自洽校准，未评分",
+        ScoringStatus::Scored=>{}
+    }
     if item.anomaly_tags.iter().any(|tag|tag=="TIE_BREAKER_DIVERGED") {"选择偏好不同"} else {"请结合回答内容与相似度判断"}
 }
 
@@ -39,6 +53,7 @@ pub fn display_title(item:&ProbeComparisonItem)->String {
 }
 
 pub fn display_note(item:&ProbeComparisonItem)->String {
+    if let Some(note)=&item.scoring_note {return note.clone();}
     if !item.probe_id.contains("-TIE-") {return item.forensic_note.clone();}
     // 旧版报告的参数声明和调试格式只在展示时修正，原始报告与评分保持可追溯。
     let note=item.forensic_note.replacen("T=0 平局默认决策对比","选择偏好比较",1).replace("Some(\"","").replace("\")","");

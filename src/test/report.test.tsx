@@ -92,3 +92,13 @@ it("证据不足不展示为高分认证或狭窄置信区间", () => {
   expect(screen.getByText("有效证据不足，不提供统计区间")).toBeTruthy();
   expect(screen.queryByText("99.9%")).toBeNull();
 });
+
+it("旧报告不展示过期的有效计数或聚类，新散点图排除未评分样本",()=>{
+  const r=report({scoring_revision:0,red_line_alerts:[{code:"PARTIAL_EVIDENCE",severity:"warning",title:"旧计数",evidence:"99/100"}]});
+  const view=render(<ReportDetailView report={r} onBack={vi.fn()}/>);
+  expect(screen.getByText("历史统计结果")).toBeTruthy();expect(screen.queryByText("99/100")).toBeNull();
+  expect(screen.getByText(/历史聚类可能包含/)).toBeTruthy();view.unmount();
+  render(<DilutionScatterChart probes={[probe(),probe({probe_id:"missing",dimension:"logprobs_dist",scoring_status:"missing_logprobs"})]}/>);
+  const option=chart.setOption.mock.calls.at(-1)![0];
+  expect(option.series[0].data.length+option.series[1].data.length).toBe(1);
+});

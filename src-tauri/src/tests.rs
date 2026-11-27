@@ -53,10 +53,10 @@ fn cluster_items() -> Vec<ProbeComparisonItem> {
     (0..30).map(|i| {
         let fake = i%10 < 3;
         let score = if fake { 35.0+(i%5) as f64 } else { 95.0+(i%4) as f64 };
-        let trace = CanonicalTrace { text:"有效回答".into(), timing:StreamTiming {ttft_ms:440.0, ..Default::default()}, ..Default::default() };
+        let trace = CanonicalTrace { text:"有效回答".into(), finish_reason:Some("stop".into()),timing:StreamTiming {ttft_ms:440.0, ..Default::default()}, ..Default::default() };
         let mut suspect = trace.clone();
         suspect.timing.ttft_ms = if fake {165.0} else {440.0};
-        ProbeComparisonItem { probe_id:format!("p{i}"), title:"聚类样本".into(), stage:1,
+        ProbeComparisonItem {scoring_status:None,scoring_note:None,probe_id:format!("p{i}"), title:"聚类样本".into(), stage:1,
             dimension:ProbeDimension::LexicalStyle, prompt_preview:String::new(),full_prompt:String::new(),
             raw_similarity:score,calibrated_similarity:score,js_divergence:None,cluster_label:String::new(),
             anomaly_tags:vec![],forensic_note:String::new(),official_trace:trace,suspect_trace:suspect }
@@ -94,7 +94,8 @@ async fn cross_protocol_audit_and_baseline_reuse_persist_no_credentials() {
         official:OfficialReferenceInput::LiveEndpoint { endpoint:official.endpoint(ProtocolType::AnthropicMessages),baseline_save_name:Some("测试基准".into()) },
         suspect:mirror.endpoint(ProtocolType::OpenAiChat),tier:AuditTier::Quick,enable_vision:false,force_full_run:false,custom_seed:Some("e2e-fixed-seed".into()) };
     let report = execute_full_audit(request,&store,&cancel,|_| {}).await.unwrap();
-    assert_eq!(report.verdict,VerdictLevel::Authentic, "{}", report.verdict_summary);
+    assert_eq!(report.verdict,VerdictLevel::Inconclusive, "Anthropic 对照不含概率证据，Quick 档仅 14/18 条可评分");
+    assert_eq!(report.evidence_summary.scored,14);
     assert!(report.calibrated_similarity > 95.0);
     assert!(!report.red_line_alerts.iter().any(|alert|alert.code=="SAMPLING_PARAMETER_MISMATCH"),"跨协议采样应继承官方实际采用的温度");
     let official_calls = official.requests.lock().unwrap().len();
@@ -102,7 +103,7 @@ async fn cross_protocol_audit_and_baseline_reuse_persist_no_credentials() {
         official:OfficialReferenceInput::SavedBaseline {baseline_id:report.baseline_id.clone(),strategy:BaselineReuseStrategy::SnapshotLock},
         suspect:replaced.endpoint(ProtocolType::OpenAiChat),tier:AuditTier::Quick,enable_vision:false,force_full_run:false,custom_seed:None };
     let different = execute_full_audit(request,&store,&cancel,|_| {}).await.unwrap();
-    assert_eq!(different.verdict,VerdictLevel::SpoofedOrReplaced);
+    assert_eq!(different.verdict,VerdictLevel::Inconclusive,"不足 80% 的证据同样不能判定模型替换");
     assert_eq!(official.requests.lock().unwrap().len(),official_calls);
     assert_eq!(store.list_reports().unwrap().len(),2);
     assert_eq!(store.load_report(&report.id).unwrap().id,report.id);

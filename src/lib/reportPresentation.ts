@@ -1,4 +1,6 @@
-import type {CanonicalTrace,ProbeComparisonItem} from "../types";
+import type {AuditReport,CanonicalTrace,EvidenceSummary,ProbeComparisonItem,ScoringStatus} from "../types";
+
+export const SCORING_REVISION=1;
 
 export const LOW_SIMILARITY_THRESHOLD=82;
 const COMPLETED_REASONS=new Set(["stop","end_turn","tool_calls","function_call","stop_sequence","completed","STOP"]);
@@ -24,16 +26,39 @@ function hasAnswer(trace:CanonicalTrace):boolean {
 }
 
 export function isScoredProbe(item:ProbeComparisonItem):boolean {
-  return [item.official_trace,item.suspect_trace].every(trace=>requestCompleted(trace)&&hasAnswer(trace))
-    && (item.dimension!=="logprobs_dist"||Boolean(item.official_trace.logprobs.length&&item.suspect_trace.logprobs.length));
+  return scoringStatus(item)==="scored";
+}
+
+export function scoringStatus(item:ProbeComparisonItem):ScoringStatus {
+  const traces=[item.official_trace,item.suspect_trace];
+  if(traces.some(t=>t.diagnostics?.failure_kind==="parameter_mismatch"))return "parameter_mismatch";
+  if(traces.some(t=>!requestCompleted(t)))return "request_failed";
+  if(traces.some(t=>!hasAnswer(t)))return "empty_response";
+  if(item.dimension==="logprobs_dist"){
+    if(traces.some(t=>t.diagnostics?.logprobs?.malformed))return "invalid_logprobs";
+    if(traces.some(t=>!t.logprobs.length))return "missing_logprobs";
+  }
+  return item.scoring_status??"scored";
+}
+
+export function normalizeReportEvidence(report:AuditReport):AuditReport {
+  const summary:EvidenceSummary={total:report.probe_items.length,scored:0,request_failed:0,parameter_mismatch:0,empty_response:0,missing_logprobs:0,invalid_logprobs:0,missing_calibration:0};
+  const items=report.probe_items.map(item=>{
+    let status=scoringStatus(item);
+    if(status==="scored"&&!item.scoring_status&&!(report.dimension_scores.find(d=>d.dimension===item.dimension)?.official_self_baseline))status="missing_calibration";
+    summary[status]++;
+    return {...item,scoring_status:status};
+  });
+  return {...report,probe_items:items,evidence_summary:summary};
+}
+
+export function visibleReportAlerts(report:AuditReport) {
+  return report.red_line_alerts.filter(alert=>(report.scoring_revision??0)>=SCORING_REVISION||alert.code!=="PARTIAL_EVIDENCE");
 }
 
 export function comparisonPresentation(item:ProbeComparisonItem):{label:string;tone:"error"|"difference"|"neutral"} {
-  const traces=[item.official_trace,item.suspect_trace];
-  if(traces.some(trace=>trace.diagnostics?.failure_kind==="parameter_mismatch"))return {label:"采样条件不一致，未评分",tone:"neutral"};
-  if(traces.some(trace=>!requestCompleted(trace)))return {label:"采样未完成，无法比较",tone:"error"};
-  if(traces.some(trace=>!hasAnswer(trace)))return {label:"没有有效回答，未评分",tone:"neutral"};
-  if(!isScoredProbe(item))return {label:"概率证据不足，未评分",tone:"neutral"};
+  const status=scoringStatus(item);
+  if(status!=="scored")return {label:{parameter_mismatch:"采样条件不一致，未评分",request_failed:"采样未完成，无法比较",empty_response:"没有有效回答，未评分",missing_logprobs:"概率证据不足，未评分",invalid_logprobs:"概率数据不合法，未评分",missing_calibration:"缺少有效自洽校准，未评分"}[status],tone:status==="request_failed"?"error":"neutral"};
   if(item.anomaly_tags.includes("TIE_BREAKER_DIVERGED"))return {label:"选择偏好不同",tone:"difference"};
   return item.anomaly_tags.length||item.calibrated_similarity<LOW_SIMILARITY_THRESHOLD
     ?{label:"回答存在差异",tone:"difference"}:{label:"未标记明显差异",tone:"neutral"};
@@ -44,6 +69,7 @@ export function probeDisplayTitle(item:ProbeComparisonItem):string {
 }
 
 export function probeDisplayNote(item:ProbeComparisonItem):string {
+  if(item.scoring_note)return item.scoring_note;
   if(!item.probe_id.includes("-TIE-"))return item.forensic_note;
   const fixed=[item.official_trace,item.suspect_trace].every(trace=>{
     const parameters=trace.diagnostics?.request.parameters as {temperature?:number;generationConfig?:{temperature?:number}}|undefined;

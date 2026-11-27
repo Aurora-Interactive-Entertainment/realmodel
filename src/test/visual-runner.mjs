@@ -44,6 +44,20 @@ try {
   assert(!(await evidence.innerText()).includes("成功完成"));
   assert(!(await evidence.innerText()).includes("T=0 平局"));
   await evidence.screenshot({path:path.join(output,"request-comparison-status.png")});
+  await page.getByRole("button",{name:"验收评分资格"}).click();
+  const scope=page.getByRole("region",{name:"评分证据范围"});
+  await scope.getByText("可评分 81 / 100",{exact:true}).waitFor();
+  await scope.getByText("缺少概率数据：18 条",{exact:true}).waitFor();
+  await scope.getByText("采样条件不一致：1 条",{exact:true}).waitFor();
+  await scope.screenshot({path:path.join(output,"evidence-desktop.png")});
+  await page.setViewportSize({width:412,height:915});
+  await scope.screenshot({path:path.join(output,"evidence-mobile.png")});
+  assert(await scope.evaluate(element=>element.scrollWidth<=element.clientWidth),"证据计数和原因说明不应出现横向溢出");
+  await page.setViewportSize({width:1360,height:900});
+  await page.getByRole("button",{name:"验收历史统计"}).click();
+  await scope.getByText(/历史统计未按当前规则重算/).waitFor();
+  assert(!(await page.locator("body").innerText()).includes("99/100"),"旧证据计数不能继续显示为当前统计");
+  await scope.screenshot({path:path.join(output,"evidence-legacy.png")});
   await page.getByRole("button",{name:"验收采样配置"}).click();
   await page.getByRole("button",{name:"DeepSeek 官方",exact:true}).click();
   await page.getByLabel("首次总输出预算").fill("16384");
@@ -61,5 +75,5 @@ try {
   assert(await page.getByRole("button",{name:"免配以此基准测新渠道"}).first().isDisabled(),"旧版基准不能用于新裁决");
   await page.screenshot({path:path.join(output,"baseline-compatibility.png")});
   assert.deepEqual(failures,[]);
-  console.log(`静态浏览器验收通过：${pdf.pages.length} 页 PDF、PNG、失败诊断、预算配置及旧基准兼容提示，无开发服务。`);
+  console.log(`静态浏览器验收通过：${pdf.pages.length} 页 PDF、PNG、失败诊断、评分资格与历史统计、预算配置及旧基准兼容提示，无开发服务。`);
 } finally { await browser.close(); }

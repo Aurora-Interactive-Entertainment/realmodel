@@ -22,7 +22,7 @@ it("采样策略支持修改、即时校验和基准锁定",()=>{
   fireEvent.change(screen.getByLabelText("总输出预算上限"),{target:{value:"8192"}});
   expect(screen.getByRole("alert")).toBeTruthy();
   fireEvent.change(screen.getByLabelText("总输出预算上限"),{target:{value:"32768"}});
-  fireEvent.change(screen.getByLabelText("预算扩容重试次数"),{target:{value:"1"}});
+  fireEvent.change(screen.getByLabelText("预算耗尽重试次数"),{target:{value:"1"}});
   expect(screen.queryByRole("alert")).toBeNull();
   fireEvent.change(screen.getByLabelText("思考模式"),{target:{value:"disabled"}});
   expect((screen.getByLabelText("思考强度") as HTMLSelectElement).disabled).toBe(true);
@@ -54,4 +54,18 @@ it("接口参数约定可明确选择，并展示重试诊断而不执行响应�
   unknown.diagnostics!.attempts[0].failure_kind=null;
   view.rerender(<TraceDiagnosticsPanel trace={unknown}/>);
   expect(screen.getByText(/第 1 次请求 · 预算 未知 · 本次请求未报告错误/)).toBeTruthy();
+});
+
+it("固定预算与概率快照来源可追溯，非法字段和未请求概率的情况分别说明",()=>{
+  const request={plan:{dialect:"open_ai" as const,sampling:DEFAULT_SAMPLING_POLICY,reasoning_mode:"enabled" as const,output_tokens:8192,omit_optional:false,budget_retry_mode:"fixed_reference" as const},parameters:{max_output_tokens:8192,top_logprobs:5}};
+  const t=trace({logprobs:[{token:"a",logprob:-0.2,top_candidates:[]},{token:"a",logprob:-0.2,top_candidates:[]}],diagnostics:{request,http_status:200,logprobs:{requested:true,parsed_tokens:2,malformed:false,observed_tokens:{"response.output_text.delta":2,"response.output_text.done":2}},attempts:[]}});
+  const view=render(<TraceDiagnosticsPanel trace={t}/>);
+  expect(screen.getByText(/锁定基准预算，重试不扩容/)).toBeTruthy();
+  expect(screen.getByText(/已在请求中要求 · 收集到 2 个 token/)).toBeTruthy();
+  expect(screen.getByText("response.output_text.done：2 个概率条目")).toBeTruthy();
+  const changed=trace({diagnostics:{request:{...request,plan:{...request.plan,budget_retry_mode:"adaptive"}},logprobs:{requested:false,parsed_tokens:0,malformed:true,observed_tokens:{}},attempts:[]}});
+  view.rerender(<TraceDiagnosticsPanel trace={changed}/>);
+  expect(screen.getByText(/主采样阶段允许在上限内扩容/)).toBeTruthy();
+  expect(screen.getByText(/本次请求未携带概率参数/)).toBeTruthy();
+  expect(screen.getByText(/概率字段结构不完整或类型不合法/)).toBeTruthy();
 });

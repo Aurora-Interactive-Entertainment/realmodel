@@ -17,7 +17,7 @@ export function SamplingPolicyFields({value,onChange,locked=false}:{value:Sampli
   const id=useId();const error=validateSamplingPolicy(value);
   return <fieldset className="rounded-xl border border-slate-700 bg-slate-950/50 p-4 space-y-3" disabled={locked} aria-describedby={`${id}-help`}>
     <legend className="px-2 text-sm font-semibold text-slate-200">思考与输出预算</legend>
-    <p id={`${id}-help`} className="text-xs leading-relaxed text-slate-400">{locked?"沿用所选基准的策略及每条探针最终预算；调整策略需要重新采集基准。":"总预算包含思考和答案。耗尽时在上限内加倍重试，可能增加 Token 消耗；两端最终采样条件不同的探针不参与裁决。"}</p>
+    <p id={`${id}-help`} className="text-xs leading-relaxed text-slate-400">{locked?"沿用所选基准的每条探针最终预算。待测端耗尽后按相同参数重试，不单边扩容；若仍不足，请提高首次总输出预算并重新采集基准。":"总预算包含思考和答案。官方主采样可在上限内扩容；基准确定后，自洽校准与待测端锁定其预算，耗尽时按相同参数重试。"}</p>
     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
       <div className="space-y-1.5"><label htmlFor={`${id}-mode`} className="block text-xs text-slate-300">思考模式</label>
         <select id={`${id}-mode`} value={value.reasoning_mode} className={inputClass} onChange={event=>onChange({...value,reasoning_mode:event.target.value as SamplingPolicy["reasoning_mode"]})}>
@@ -27,7 +27,7 @@ export function SamplingPolicyFields({value,onChange,locked=false}:{value:Sampli
         <select id={`${id}-effort`} value={value.reasoning_effort} disabled={value.reasoning_mode==="disabled"} className={inputClass} onChange={event=>onChange({...value,reasoning_effort:event.target.value as SamplingPolicy["reasoning_effort"]})}>
           <option value="low">低</option><option value="medium">中</option><option value="high">高</option>
         </select></div>
-      {([{key:"initial_output_tokens",label:"首次总输出预算",min:MIN_OUTPUT_TOKENS,max:MAX_OUTPUT_TOKENS},{key:"max_output_tokens",label:"总输出预算上限",min:MIN_OUTPUT_TOKENS,max:MAX_OUTPUT_TOKENS},{key:"max_budget_retries",label:"预算扩容重试次数",min:0,max:MAX_BUDGET_RETRIES}] as const).map(field=><div key={field.key} className="space-y-1.5">
+      {([{key:"initial_output_tokens",label:"首次总输出预算",min:MIN_OUTPUT_TOKENS,max:MAX_OUTPUT_TOKENS},{key:"max_output_tokens",label:"总输出预算上限",min:MIN_OUTPUT_TOKENS,max:MAX_OUTPUT_TOKENS},{key:"max_budget_retries",label:"预算耗尽重试次数",min:0,max:MAX_BUDGET_RETRIES}] as const).map(field=><div key={field.key} className="space-y-1.5">
         <label htmlFor={`${id}-${field.key}`} className="block text-xs text-slate-300">{field.label}</label>
         <input id={`${id}-${field.key}`} className={inputClass} type="number" min={field.min} max={field.max} step={1} value={value[field.key]} aria-invalid={Boolean(error)}
           onChange={event=>onChange({...value,[field.key]:Number(event.target.value)})}/>

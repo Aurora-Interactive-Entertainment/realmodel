@@ -24,6 +24,7 @@ pub struct RequestSnapshot {
 
 #[derive(Debug,Clone,Default,Serialize,Deserialize)]
 pub struct AttemptDiagnostic {
+    pub logprobs: Option<LogprobsDiagnostics>,
     pub request: RequestSnapshot,
     pub failure_kind: Option<FailureKind>,
     pub http_status: Option<u16>,
@@ -36,6 +37,7 @@ pub struct AttemptDiagnostic {
 #[derive(Debug,Clone,Default,Serialize,Deserialize)]
 #[serde(default)]
 pub struct TraceDiagnostics {
+    pub logprobs: Option<LogprobsDiagnostics>,
     pub request: RequestSnapshot,
     pub failure_kind: Option<FailureKind>,
     pub http_status: Option<u16>,
@@ -44,9 +46,18 @@ pub struct TraceDiagnostics {
     pub attempts: Vec<AttemptDiagnostic>,
 }
 
+#[derive(Debug,Clone,Default,Serialize,Deserialize)]
+#[serde(default)]
+pub struct LogprobsDiagnostics {
+    pub requested:bool,
+    pub parsed_tokens:usize,
+    pub malformed:bool,
+    pub observed_tokens:std::collections::BTreeMap<String,usize>,
+}
+
 pub fn snapshot(body:&Value,plan:ExecutionPlan)->RequestSnapshot {
     // 只保存程序构造的采样控制参数，排除密钥、请求正文、图像、模型名及任意上游错误正文。
-    let keys=["max_tokens","max_completion_tokens","max_output_tokens","temperature","logprobs","top_logprobs","stream_options","reasoning_effort","reasoning","thinking","output_config","generationConfig"];
+    let keys=["max_tokens","max_completion_tokens","max_output_tokens","temperature","logprobs","top_logprobs","include","stream_options","reasoning_effort","reasoning","thinking","output_config","generationConfig"];
     RequestSnapshot {plan:Some(plan),parameters:Value::Object(keys.iter().filter_map(|key|body.get(*key).map(|value|((*key).into(),value.clone()))).collect())}
 }
 
@@ -54,7 +65,13 @@ pub fn set_failure(trace:&mut CanonicalTrace,kind:FailureKind,reason:Option<&str
     trace.diagnostics.failure_kind=Some(kind);
     if let Some(reason)=reason { trace.diagnostics.termination_reason=Some(safe_reason(reason)); }
     trace.error=Some(match kind {
-        FailureKind::BudgetExhausted=>format!("总输出预算耗尽（当前上限 {} Tokens），部分响应已保留；请提高预算或调整两端思考模式",trace.diagnostics.request.plan.as_ref().map_or(0,|p|p.output_tokens)),
+        FailureKind::BudgetExhausted=>{
+            let plan=trace.diagnostics.request.plan.as_ref();
+            let advice=if plan.is_some_and(|p|p.budget_retry_mode==crate::execution::BudgetRetryMode::FixedReference) {
+                "本次锁定基准预算，重试不会单边扩容；如仍需更大预算，请提高首次总输出预算并重新采集基准"
+            } else {"部分响应已保留；请提高预算或调整两端思考模式"};
+            format!("总输出预算耗尽（当前上限 {} Tokens）；{advice}",plan.map_or(0,|p|p.output_tokens))
+        },
         _=>kind.title().into(),
     });
 }
@@ -94,7 +111,33 @@ pub fn comparable(a:&CanonicalTrace,b:&CanonicalTrace)->bool {
 }
 
 pub fn enforce_comparable(reference:&CanonicalTrace,trace:&mut CanonicalTrace) {
-    if trace.is_usable() && !comparable(reference,trace) {set_failure(trace,FailureKind::ParameterMismatch,None);}
+    if trace.is_usable() && !comparable(reference,trace) {
+        let explanation=comparison_mismatch(reference,trace);
+        set_failure(trace,FailureKind::ParameterMismatch,None);trace.error=Some(explanation);
+    }
+}
+
+pub fn comparison_mismatch(reference:&CanonicalTrace,trace:&CanonicalTrace)->String {
+    let (Some(a),Some(b))=(&reference.diagnostics.request.plan,&trace.diagnostics.request.plan) else {return "缺少一端的实际采样参数记录，无法确认对照条件。".into();};
+    let mut differences=Vec::new();
+    if a.output_tokens!=b.output_tokens {differences.push(format!("总输出预算：官方 {}，待测 {}",a.output_tokens,b.output_tokens));}
+    if a.reasoning_mode!=b.reasoning_mode {differences.push(format!("思考模式：官方 {:?}，待测 {:?}",a.reasoning_mode,b.reasoning_mode));}
+    if a.sampling.reasoning_effort!=b.sampling.reasoning_effort {differences.push(format!("思考强度：官方 {}，待测 {}",a.sampling.reasoning_effort.as_str(),b.sampling.reasoning_effort.as_str()));}
+    if temperature(reference)!=temperature(trace) {
+        let value=|trace:&CanonicalTrace|temperature(trace).map_or_else(||"未发送".into(),|v|v.to_string());
+        differences.push(format!("温度：官方 {}，待测 {}",value(reference),value(trace)));
+    }
+    for (side,response,plan) in [("官方",reference,a),("待测",trace,b)] {
+        if let Some(output)=response.usage.output_tokens.filter(|n|*n>plan.output_tokens) {
+            differences.push(format!("{side}上游返回 output_tokens={output}，超过请求上限 {}，需核对参数生效情况或计量",plan.output_tokens));
+        }
+        if plan.reasoning_mode==crate::execution::ReasoningMode::Disabled
+            && (response.usage.reasoning_tokens.unwrap_or(0)>0||response.thinking_text.as_ref().is_some_and(|text|!text.is_empty())) {
+            differences.push(format!("{side}请求已关闭思考，但响应仍含思考文本或思考 Token 计量"));
+        }
+    }
+    if differences.is_empty() {trace.error.as_ref().or(reference.error.as_ref()).cloned().unwrap_or_else(||"采样参数不一致或上游未遵守请求设置。".into())}
+    else {format!("采样条件不一致：{}。已排除本条评分。",differences.join("；"))}
 }
 
 pub fn failure_alerts(items:&[crate::models::ProbeComparisonItem])->Vec<crate::models::RedLineAlert> {

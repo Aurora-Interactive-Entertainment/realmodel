@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from "react";
+import {SCORING_REVISION} from "../lib/reportPresentation";
 import {
   BarChart3,
   ExternalLink,
@@ -51,6 +52,7 @@ export const ReportsHistoryView: React.FC<ReportsHistoryViewProps> = ({
       prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
     );
   };
+  const comparableSelection=comparedItems.every(item=>item.scoring_revision===SCORING_REVISION);
 
   return (
     <div className="space-y-5">
@@ -61,7 +63,7 @@ export const ReportsHistoryView: React.FC<ReportsHistoryViewProps> = ({
             历史模型验真报告与多渠道横评榜
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            勾选多份报告可在上方开启横向排榜对比，直观筛选同源满血、无掺水的优质渠道。
+            勾选当前评分版本的报告可对比行为一致性；结果仅覆盖已取得有效证据的探针范围。
           </p>
         </div>
 
@@ -78,7 +80,11 @@ export const ReportsHistoryView: React.FC<ReportsHistoryViewProps> = ({
       </div>
 
       {/* Multi-Provider Side-by-Side Comparison Leaderboard */}
-      {comparedItems.length >= 2 && (
+      {comparedItems.length>=2&&!comparableSelection&&<div role="status" className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-200">
+        所选报告包含旧评分版本，不能与当前规则直接排榜。可查看各自的历史报告。
+        <button onClick={()=>setSelectedIds([])} className="ml-3 underline cursor-pointer">清空勾选</button>
+      </div>}
+      {comparedItems.length >= 2 && comparableSelection && (
         <div className="bg-slate-900 border border-indigo-500/40 rounded-2xl p-5 space-y-3">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-bold text-indigo-300 flex items-center gap-2">
@@ -220,7 +226,7 @@ export const ReportsHistoryView: React.FC<ReportsHistoryViewProps> = ({
                       {formatReportScore(item)}
                     </div>
                     <div className="text-[10px] text-slate-500 font-mono">
-                      {item.verdict === "inconclusive" ? "有效样本不足" : `CI [${item.ci_95_low.toFixed(0)}~${item.ci_95_high.toFixed(0)}%]`}
+                      {item.scoring_revision!==SCORING_REVISION?"历史统计 · 未重算":item.verdict === "inconclusive" ? "有效样本不足" : `CI [${item.ci_95_low.toFixed(0)}~${item.ci_95_high.toFixed(0)}%]`}
                     </div>
                   </div>
 

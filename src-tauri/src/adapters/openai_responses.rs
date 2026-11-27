@@ -59,7 +59,8 @@ pub async fn run_probe(
             body["temperature"] = json!(probe.temperature);
         }
         if probe.request_logprobs && probe.tools.is_empty() {
-            body["include"] = json!(["message.output_text.logprobs"]);
+            // 原生 DeepSeek 不接受 include；兼容网关继续使用其已接受的 OpenAI 请求约定。
+            if !crate::execution::is_native_deepseek(endpoint) {body["include"] = json!(["message.output_text.logprobs"]);}
             body["top_logprobs"] = json!(5);
         }
     }
@@ -94,26 +95,22 @@ pub async fn run_probe(
     let mut stream = transport::EventStream::new(resp,diagnostics);
     let mut ttft_ms = 0.0;
     let mut chunk_times: Vec<f64> = Vec::new();
-    let mut text_out = String::new();
     let mut thinking_out = String::new();
     let mut has_native_thinking = false;
     let mut usage = TokenUsage::default();
-    let mut logprobs = Vec::new();
+    let mut output=super::response_content::ResponseContent::default();
     let mut finish_reason: Option<String> = None;
     let mut fn_calls: BTreeMap<String, (String, String)> = BTreeMap::new();
 
     while let Some(val) = stream.next().await {
         let now_ms = started.elapsed().as_secs_f64() * 1000.0;
+        output.consume(&val);
 
             let ev_type = val.get("type").and_then(|t| t.as_str()).unwrap_or("");
             match ev_type {
                 "response.output_text.delta" => {
-                    if let Some(values) = val.get("logprobs").and_then(Value::as_array) {
-                        super::openai_chat::parse_openai_logprobs(values, &mut logprobs);
-                    }
                     if let Some(d) = val.get("delta").and_then(|v| v.as_str()) {
                         if !d.is_empty() {
-                            text_out.push_str(d);
                             if ttft_ms == 0.0 {
                                 ttft_ms = now_ms;
                             }
@@ -164,8 +161,10 @@ pub async fn run_probe(
                         chunk_times.push(now_ms);
                     }
                 }
+                "response.output_item.done"=>collect_complete_call(&val["item"],&mut fn_calls),
                 "response.completed" | "response.incomplete" | "response.failed" => {
                     if let Some(resp_obj) = val.get("response") {
+                        if let Some(items)=resp_obj["output"].as_array() {for item in items {collect_complete_call(item,&mut fn_calls);}}
                         finish_reason = resp_obj
                             .get("status")
                             .and_then(|s| s.as_str())
@@ -190,8 +189,10 @@ pub async fn run_probe(
     }
 
     let total_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let (text_out,logprobs,probability_diagnostics)=output.finish(probe.request_logprobs && !plan.omit_optional);
     let chars = text_out.chars().count() + thinking_out.chars().count();
     let timing = compute_stream_timing(ttft_ms, total_ms, &chunk_times, chars);
+    stream.diagnostics.logprobs=Some(probability_diagnostics);
 
     let tool_calls = fn_calls
         .into_values()
@@ -224,4 +225,11 @@ pub async fn run_probe(
         error: None,
         diagnostics:Default::default(),
     }))
+}
+
+fn collect_complete_call(item:&Value,calls:&mut BTreeMap<String,(String,String)>) {
+    if item["type"]!="function_call" {return;}
+    if let (Some(name),Some(arguments))=(item["name"].as_str(),item["arguments"].as_str()) {
+        calls.insert(item["id"].as_str().unwrap_or("call_0").into(),(name.into(),arguments.into()));
+    }
 }

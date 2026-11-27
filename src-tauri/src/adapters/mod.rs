@@ -4,6 +4,7 @@ pub mod openai_chat;
 pub mod openai_responses;
 pub mod sse;
 mod transport;
+mod response_content;
 
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -135,7 +136,7 @@ pub async fn execute_probe_with_retry(
     if let Err(error) = crate::baseline::validate_endpoint(endpoint) {
         return CanonicalTrace { error: Some(error), ..Default::default() };
     }
-    use crate::{diagnostics::{self, AttemptDiagnostic, FailureKind},execution::{ApiDialect,ExecutionPlan,ReasoningMode}};
+    use crate::{diagnostics::{self, AttemptDiagnostic, FailureKind},execution::{ApiDialect,BudgetRetryMode,ExecutionPlan,ReasoningMode}};
     let mut probe=probe.clone();
     let mut plan=match ExecutionPlan::for_probe(endpoint,&probe) {
         Ok(plan)=>plan,Err(error)=>return CanonicalTrace {error:Some(error),..Default::default()},
@@ -180,13 +181,22 @@ pub async fn execute_probe_with_retry(
             diagnostics::set_failure(&mut trace,FailureKind::ParameterMismatch,None);
         }
         redact_credentials(&mut trace,endpoint.api_key.0.trim());
+        if probe.request_logprobs && trace.diagnostics.failure_kind!=Some(FailureKind::CredentialsReflected) {
+            let parameters=&trace.diagnostics.request.parameters;
+            let requested=parameters["logprobs"].as_bool()==Some(true)
+                ||parameters["top_logprobs"].as_u64().is_some_and(|n|n>0)
+                ||parameters.pointer("/generationConfig/responseLogprobs").and_then(serde_json::Value::as_bool)==Some(true);
+            let probability=trace.diagnostics.logprobs.get_or_insert_with(Default::default);
+            probability.requested=requested;probability.parsed_tokens=trace.logprobs.len();
+        }
         let d=&trace.diagnostics;
-        history.push(AttemptDiagnostic {request:d.request.clone(),failure_kind:d.failure_kind,http_status:d.http_status,
+        history.push(AttemptDiagnostic {logprobs:d.logprobs.clone(),request:d.request.clone(),failure_kind:d.failure_kind,http_status:d.http_status,
             terminal_event:d.terminal_event.clone(),termination_reason:d.termination_reason.clone(),usage:trace.usage.clone(),timing:trace.timing.clone()});
         let kind=trace.diagnostics.failure_kind;
         let invalid_params=matches!(trace.diagnostics.http_status,Some(400|422));
         if kind!=Some(FailureKind::CredentialsReflected) {
-            if kind==Some(FailureKind::BudgetExhausted) && budget_retries<plan.sampling.max_budget_retries && plan.grow() {
+            if kind==Some(FailureKind::BudgetExhausted) && budget_retries<plan.sampling.max_budget_retries
+                && (plan.budget_retry_mode==BudgetRetryMode::FixedReference || plan.grow()) {
                 budget_retries+=1;continue;
             }
             if invalid_params && !plan.omit_optional {plan.omit_optional=true;continue;}

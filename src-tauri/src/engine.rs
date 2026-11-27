@@ -95,7 +95,7 @@ where
     let anchor_probes: Vec<CanonicalProbeRequest> = probes
         .iter()
         .filter(|p| p.is_self_cal_anchor)
-        .cloned()
+        .map(reference_locked_probe)
         .collect();
 
     let secondary_traces = run_batch_probes(
@@ -120,7 +120,8 @@ where
     .await?;
 
     if secondary_traces.iter().any(|t| !t.is_usable()) {
-        return Err("自洽校准采样失败，未保存基准，请重试".into());
+        let reason=secondary_traces.iter().find_map(|t|t.error.as_deref()).unwrap_or("没有有效响应");
+        return Err(format!("自洽校准采样失败，未保存基准：{reason}"));
     }
     let mut sec_iter = secondary_traces.into_iter();
     let mut records: Vec<BaselineProbeRecord> = Vec::with_capacity(probes.len());
@@ -299,7 +300,7 @@ where
         }
 
         let stage_probes: Vec<CanonicalProbeRequest> =
-            stage_records.iter().map(|r| r.probe.clone()).collect();
+            stage_records.iter().map(|r| reference_locked_probe(&r.probe)).collect();
 
         let traces = run_batch_probes(
             &client,
@@ -396,7 +397,7 @@ fn check_stage2_circuit_breaker(
     let mut usage_pairs = Vec::new();
 
     for (rec, sus) in records.iter().zip(suspect_traces.iter()) {
-        if !rec.official_primary.is_usable() || !sus.is_usable() { continue; }
+        if crate::evidence::pair_status(rec.probe.dimension,&rec.official_primary,sus)!=crate::evidence::ScoringStatus::Scored {continue;}
         let d = compare_trace_pair(&rec.probe, &rec.official_primary, sus);
         let self_ceil = baseline
             .self_baselines
@@ -490,4 +491,10 @@ fn estimate_trace_tokens(trace: &CanonicalTrace) -> u64 {
 fn progress_message(label:&str,probe:&CanonicalProbeRequest,trace:&CanonicalTrace)->String {
     format!("{label}：{} · {}{}",probe.title,trace.error.as_deref().unwrap_or("完成"),
         if trace.timing.retry_count>0 {format!(" · 重试 {} 次",trace.timing.retry_count)} else {String::new()})
+}
+
+fn reference_locked_probe(probe:&CanonicalProbeRequest)->CanonicalProbeRequest {
+    let mut probe=probe.clone();
+    if let Some(plan)=&mut probe.execution {plan.budget_retry_mode=crate::execution::BudgetRetryMode::FixedReference;}
+    probe
 }

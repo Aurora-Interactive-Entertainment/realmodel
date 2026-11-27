@@ -81,10 +81,11 @@ pub fn stream_response(protocol: ProtocolType, trace: &CanonicalTrace) -> String
     let input = trace.usage.input_tokens.unwrap_or(100);
     let reasoning=trace.usage.reasoning_tokens.unwrap_or(if trace.thinking_text.is_some() {12} else {0});
     let mut events = Vec::new();
+    let probabilities:Vec<_>=trace.logprobs.iter().map(|step|json!({"token":step.token,"logprob":step.logprob,"top_logprobs":step.top_candidates})).collect();
     match protocol {
         ProtocolType::OpenAiChat => {
             let tools: Vec<_> = trace.tool_calls.iter().enumerate().map(|(i,t)| json!({"index":i,"function":{"name":t.name,"arguments":t.arguments_raw}})).collect();
-            events.push(json!({"choices":[{"delta":{"content":trace.text,"reasoning_content":trace.thinking_text,"tool_calls":tools}}]}));
+            events.push(json!({"choices":[{"delta":{"content":trace.text,"reasoning_content":trace.thinking_text,"tool_calls":tools},"logprobs":{"content":probabilities}}]}));
             events.push(json!({"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":input,"completion_tokens":50}}));
         }
         ProtocolType::AnthropicMessages => {
@@ -98,7 +99,7 @@ pub fn stream_response(protocol: ProtocolType, trace: &CanonicalTrace) -> String
             events.push(json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":50}}));
         }
         ProtocolType::OpenAiResponses => {
-            events.push(json!({"type":"response.output_text.delta","delta":trace.text}));
+            events.push(json!({"type":"response.output_text.delta","delta":trace.text,"logprobs":probabilities}));
             if let Some(thinking) = &trace.thinking_text { events.push(json!({"type":"response.reasoning_summary_text.delta","delta":thinking})); }
             for (i,t) in trace.tool_calls.iter().enumerate() {
                 events.push(json!({"type":"response.output_item.added","item":{"type":"function_call","id":format!("call{i}"),"name":t.name}}));

@@ -1,5 +1,5 @@
 use crate::models::{AuditReport, VerdictLevel};
-use crate::reporting::{comparison_label,display_note,display_title,request_label,score_available,score_label};
+use crate::reporting::{clustering_note,comparison_label,display_note,display_title,legacy_statistics,request_label,score_available,score_label,visible_alerts};
 
 fn esc_html(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -12,6 +12,8 @@ pub fn render_markdown_report(r: &AuditReport) -> String {
     let mut md = String::new();
     md.push_str(&format!("# RealModel 大模型同源验真报告：{}\n\n", r.report_title));
     md.push_str(&format!("- **生成时间**：`{}`\n", r.created_at));
+    md.push_str(&format!("- **评分证据范围**：{}\n",r.evidence_summary.description()));
+    if legacy_statistics(r) {md.push_str("\n> 历史统计未按当前规则重算；证据计数已重新核验，原有分数为生成时的历史结果。\n\n");}
     md.push_str(&format!("- **测试档位**：`{}` (随机种子 `{}`)\n", r.tier.display_name(), r.seed_hex));
     md.push_str(&format!(
         "- **官方参照基准**：`{}`（模型 `{}` · `{}`）\n",
@@ -37,9 +39,10 @@ pub fn render_markdown_report(r: &AuditReport) -> String {
     md.push_str(&format!("- **最终定性裁决**：**{}**\n", r.verdict.badge_text()));
     md.push_str(&format!("- **综合判词**：{}\n\n", r.verdict_summary));
 
-    if !r.red_line_alerts.is_empty() {
+    let alerts:Vec<_>=visible_alerts(r).collect();
+    if !alerts.is_empty() {
         md.push_str("### 红线告警与异常取证\n\n");
-        for alert in &r.red_line_alerts {
+        for alert in alerts {
             md.push_str(&format!(
                 "- **[{}] {}**：{}\n",
                 alert.severity.to_uppercase(),
@@ -51,7 +54,7 @@ pub fn render_markdown_report(r: &AuditReport) -> String {
     }
 
     md.push_str("## 2. 六维指纹校准得分明细\n\n");
-    md.push_str("| 维度 | 权重 | 原始匹配度 | 官方自洽基线 | 校准同源相似度 | 样本数 | 诊断说明 |\n");
+    md.push_str(&format!("| 维度 | 权重 | 原始匹配度 | 官方自洽基线 | 校准同源相似度 | {} | 诊断说明 |\n",if legacy_statistics(r) {"原采样数"} else {"可评分数"}));
     md.push_str("| :--- | :---: | :---: | :---: | :---: | :---: | :--- |\n");
     for d in &r.dimension_scores {
         md.push_str(&format!(
@@ -69,7 +72,7 @@ pub fn render_markdown_report(r: &AuditReport) -> String {
     md.push('\n');
 
     md.push_str("## 3. 号池掺水聚类与分词回归诊断\n\n");
-    md.push_str(&format!("- **掺水双峰分析**：{}\n", r.dilution.summary));
+    md.push_str(&format!("- **掺水双峰分析**：{}\n", clustering_note(r)));
     if let Some(reg) = &r.tokenizer_regression {
         md.push_str(&format!(
             "- **Tokenizer 线性回归**：样本对 `{}`，斜率 `β = {:.4}`，截距 `α = {:+.1} Tokens`，拟合优度 `R² = {:.4}`\n",
@@ -138,7 +141,7 @@ pub fn render_standalone_html_report(r: &AuditReport) -> String {
     let scatter_svg = build_scatter_svg(r);
 
     let mut alerts_html = String::new();
-    for al in &r.red_line_alerts {
+    for al in visible_alerts(r) {
         let cls = if al.severity == "critical" {
             "border-color:#ef4444;background:rgba(239,68,68,0.10);"
         } else {
@@ -358,6 +361,7 @@ pub fn render_standalone_html_report(r: &AuditReport) -> String {
     </div>
   </div>
 
+  <div class="card" style="margin-bottom:20px;"><strong>评分证据范围</strong><p>{evidence_summary}</p><p>{statistics_note}</p></div>
   {alerts_html}
 
   <div class="grid2">
@@ -376,7 +380,7 @@ pub fn render_standalone_html_report(r: &AuditReport) -> String {
     <h3 style="margin:0 0 12px;font-size:15px;">分维度统计校准明细</h3>
     <table>
       <thead>
-        <tr><th>测试维度</th><th>归一化权重</th><th>原始匹配度</th><th>官方自洽上限</th><th>校准相似度</th><th>探针数</th><th>诊断说明</th></tr>
+        <tr><th>测试维度</th><th>归一化权重</th><th>原始匹配度</th><th>官方自洽上限</th><th>校准相似度</th><th>{count_label}</th><th>诊断说明</th></tr>
       </thead>
       <tbody>{dim_rows}</tbody>
     </table>
@@ -410,7 +414,10 @@ function filterCards(mode, btn) {{
         tier = esc_html(r.tier.display_name()),
         seed = esc_html(&r.seed_hex),
         accent = accent,
-        badge = esc_html(r.verdict.badge_text()),
+        badge = if legacy_statistics(r) {"历史统计结果".into()} else {esc_html(r.verdict.badge_text())},
+        evidence_summary=esc_html(&r.evidence_summary.description()),
+        count_label=if legacy_statistics(r) {"原采样数"} else {"可评分数"},
+        statistics_note=if legacy_statistics(r) {"历史统计未按当前规则重算；证据计数已重新核验，原有分数为生成时的历史结果。"} else {"仅可评分样本进入本次总分、置信区间及聚类。"},
         off_model = esc_html(&r.official_model_id),
         off_proto = esc_html(r.official_protocol.display_name()),
         sus_label = esc_html(&r.suspect_label),
@@ -423,7 +430,7 @@ function filterCards(mode, btn) {{
         alerts_html = alerts_html,
         radar_svg = radar_svg,
         scatter_svg = scatter_svg,
-        dilution_summary = esc_html(&r.dilution.summary),
+        dilution_summary = esc_html(clustering_note(r)),
         reg_note = esc_html(&reg_note),
         dim_rows = dim_rows,
         probe_total = r.probe_items.len(),
@@ -494,6 +501,7 @@ fn build_radar_svg(r: &AuditReport) -> String {
 }
 
 fn build_scatter_svg(r: &AuditReport) -> String {
+    if legacy_statistics(r) {return "<p>历史聚类未按当前证据资格重算。</p>".into();}
     let w = 420.0f64;
     let h = 230.0f64;
     let pad_l = 42.0;
@@ -504,12 +512,14 @@ fn build_scatter_svg(r: &AuditReport) -> String {
     let max_ttft = r
         .probe_items
         .iter()
+        .filter(|p|score_available(p))
         .map(|i| i.suspect_trace.timing.ttft_ms)
         .fold(1000.0f64, f64::max)
         .max(200.0);
 
     let mut dots = String::new();
     for p in &r.probe_items {
+        if !score_available(p) {continue;}
         let x_ratio = (p.suspect_trace.timing.ttft_ms / max_ttft).clamp(0.0, 1.0);
         let y_ratio = (p.calibrated_similarity / 100.0).clamp(0.0, 1.0);
         let x = pad_l + x_ratio * (w - pad_l - pad_r);

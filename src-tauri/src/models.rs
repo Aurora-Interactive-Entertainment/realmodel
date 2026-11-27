@@ -410,6 +410,10 @@ pub struct DimensionScore {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProbeComparisonItem {
+    #[serde(default)]
+    pub scoring_status:Option<crate::evidence::ScoringStatus>,
+    #[serde(default)]
+    pub scoring_note:Option<String>,
     pub probe_id: String,
     pub title: String,
     pub stage: u8,
@@ -428,6 +432,10 @@ pub struct ProbeComparisonItem {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditReport {
+    #[serde(default)]
+    pub scoring_revision:u32,
+    #[serde(default)]
+    pub evidence_summary:crate::evidence::EvidenceSummary,
     pub id: String,
     pub report_title: String,
     pub created_at: String,
@@ -459,6 +467,8 @@ pub struct AuditReport {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditReportListItem {
+    #[serde(default)]
+    pub scoring_revision:u32,
     pub id: String,
     pub report_title: String,
     pub created_at: String,

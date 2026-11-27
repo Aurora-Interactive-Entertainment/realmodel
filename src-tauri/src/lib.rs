@@ -11,6 +11,7 @@ pub mod tasks;
 pub mod execution;
 pub mod diagnostics;
 pub mod reporting;
+pub mod evidence;
 
 #[cfg(test)]
 mod tests;
@@ -26,6 +27,8 @@ mod adapter_tests;
 mod domain_tests;
 #[cfg(test)]
 mod budget_tests;
+#[cfg(test)]
+mod evidence_tests;
 
 use std::sync::Arc;
 

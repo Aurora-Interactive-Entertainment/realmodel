@@ -115,6 +115,7 @@ pub fn compute_tokenizer_regression(pairs: &[(u32, u32)]) -> Option<TokenizerReg
 pub fn compute_self_baselines(records: &[BaselineProbeRecord]) -> Vec<DimensionSelfBaseline> {
     ProbeDimension::all().into_iter().map(|dimension| {
         let values: Vec<_> = records.iter().filter(|r| r.probe.dimension == dimension)
+            .filter(|r|r.official_secondary.as_ref().is_some_and(|s|crate::evidence::pair_status(dimension,&r.official_primary,s)==crate::evidence::ScoringStatus::Scored))
             .filter_map(|r| r.self_similarity).filter(|v| v.is_finite() && (0.0..=1.0).contains(v)).collect();
         let mean = values.iter().sum::<f64>() / values.len().max(1) as f64;
         let variance = values.iter().map(|v| (v-mean).powi(2)).sum::<f64>() / values.len().max(1) as f64;
@@ -123,15 +124,14 @@ pub fn compute_self_baselines(records: &[BaselineProbeRecord]) -> Vec<DimensionS
 }
 
 pub(super) fn aggregate_scores(items: &[&ProbeComparisonItem], ceilings: &HashMap<ProbeDimension, f64>) -> (Vec<DimensionScore>, f64, f64, Option<TokenizerRegressionStats>) {
-    let pairs: Vec<_> = items.iter().filter(|p| p.dimension == ProbeDimension::TokenizerWrapper)
+    let pairs: Vec<_> = items.iter().filter(|p| p.dimension == ProbeDimension::TokenizerWrapper && crate::evidence::is_scorable(p))
         .filter_map(|p| p.official_trace.usage.input_tokens.zip(p.suspect_trace.usage.input_tokens))
         .filter(|(a,b)| *a > 0 && *b > 0).collect();
     let regression = compute_tokenizer_regression(&pairs);
     let mut dimensions: Vec<_> = ProbeDimension::all().into_iter().map(|dimension| {
-        let selected: Vec<_> = items.iter().filter(|p| p.dimension == dimension).collect();
+        let selected: Vec<_> = items.iter().filter(|p| p.dimension == dimension && crate::evidence::is_scorable(p)).collect();
         let baseline = ceilings.get(&dimension).copied().unwrap_or(0.0);
-        let active = !selected.is_empty() && baseline > 0.0 && (dimension != ProbeDimension::LogprobsDist
-            || selected.iter().any(|p| !p.official_trace.logprobs.is_empty() && !p.suspect_trace.logprobs.is_empty()));
+        let active = !selected.is_empty() && baseline > 0.0;
         let raw = selected.iter().map(|p| p.raw_similarity).sum::<f64>() / selected.len().max(1) as f64;
         let mut calibrated = if active { (raw / baseline).clamp(0.0, 100.0) } else { 0.0 };
         let mut note = if active { "基于有效对照样本与实测自洽基线" } else { "缺少有效样本、自洽锚点或协议能力，不计权重" }.to_string();
@@ -167,9 +167,11 @@ pub(super) fn confidence_interval(items: &[&ProbeComparisonItem], records: &[Bas
         let mut sample = Vec::with_capacity(items.len());
         let mut sampled_ceilings = ceilings.clone();
         for dimension in ProbeDimension::all() {
-            let group: Vec<_> = items.iter().copied().filter(|p| p.dimension == dimension).collect();
+            let group: Vec<_> = items.iter().copied().filter(|p| p.dimension == dimension && crate::evidence::is_scorable(p)).collect();
             for _ in 0..group.len() { sample.push(group[rng.gen_range(0..group.len())]); }
-            let anchors: Vec<_> = records.iter().filter(|r| r.probe.dimension == dimension).filter_map(|r| r.self_similarity).collect();
+            let anchors: Vec<_> = records.iter().filter(|r| r.probe.dimension == dimension)
+                .filter(|r|r.official_secondary.as_ref().is_some_and(|s|crate::evidence::pair_status(dimension,&r.official_primary,s)==crate::evidence::ScoringStatus::Scored))
+                .filter_map(|r| r.self_similarity).collect();
             if !anchors.is_empty() {
                 let mean = (0..anchors.len()).map(|_| anchors[rng.gen_range(0..anchors.len())]).sum::<f64>() / anchors.len() as f64;
                 sampled_ceilings.insert(dimension, mean);

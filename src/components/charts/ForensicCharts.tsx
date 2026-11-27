@@ -4,7 +4,7 @@ import { RadarChart, ScatterChart } from "echarts/charts";
 import { GridComponent, LegendComponent, MarkLineComponent, RadarComponent, TooltipComponent } from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
 import { escapeHtml } from "../../lib/security";
-import {probeDisplayTitle} from "../../lib/reportPresentation";
+import {isScoredProbe,probeDisplayTitle} from "../../lib/reportPresentation";
 
 const HIGH_SIMILARITY_LABEL="较高相似度样本";
 const LOW_SIMILARITY_LABEL="较低相似度或差异样本";
@@ -127,6 +127,7 @@ export const DilutionScatterChart: React.FC<ScatterProps> = ({ probes }) => {
     const degradedPoints: Array<[number, number, string, string]> = [];
 
     for (const p of probes) {
+      if(!isScoredProbe(p))continue;
       const pt: [number, number, string, string] = [
         Math.round(p.suspect_trace.timing.ttft_ms),
         Number(p.calibrated_similarity.toFixed(1)),

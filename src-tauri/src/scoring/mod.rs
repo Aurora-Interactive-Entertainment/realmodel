@@ -127,14 +127,12 @@ pub fn compare_trace_pair(
                     middle_context_dropped: false,
                 }
             } else {
-                // Fallback when one or both protocols don't return logprobs
-                let sim = stylometric_similarity(&official.text, &suspect.text);
                 PairScoreDetail {
-                    raw_similarity: sim,
+                    raw_similarity: 0.0,
                     js_divergence: None,
                     logprobs_fabricated: false,
                     anomaly_tags,
-                    forensic_note: "至少一端未开放原生 Logprobs，自动回退至受限续写词法分布对比".to_string(),
+                    forensic_note: "至少一端未返回原生 Logprobs，该探针不参与评分、置信区间或聚类；仅凭归一化结果不能判断上游是否支持该能力".to_string(),
                     middle_context_dropped: false,
                 }
             }
@@ -618,15 +616,16 @@ pub fn build_full_audit_report(
         let mut checked=sus.clone();
         crate::diagnostics::enforce_comparable(&rec.official_primary,&mut checked);
         let sus=&checked;
+        let self_ceil=self_map.get(&rec.probe.dimension).copied().unwrap_or(0.0);
         let detail = compare_trace_pair(&rec.probe, &rec.official_primary, sus);
-        let valid_pair = rec.official_primary.is_usable() && sus.is_usable();
+        let valid_pair=crate::evidence::pair_status(rec.probe.dimension,&rec.official_primary,sus)==crate::evidence::ScoringStatus::Scored && self_ceil>0.0;
         if detail.logprobs_fabricated {
             any_fake_logprobs = true;
         }
-        if detail.middle_context_dropped {
+        if valid_pair && detail.middle_context_dropped {
             any_middle_ctx_dropped = true;
         }
-        if detail.anomaly_tags.iter().any(|t| t == "VERBOSITY_SUPPRESSED") {
+        if valid_pair && detail.anomaly_tags.iter().any(|t| t == "VERBOSITY_SUPPRESSED") {
             sniffer_suppressed_count += 1;
         }
 
@@ -651,14 +650,12 @@ pub fn build_full_audit_report(
             }
         }
 
-        let self_ceil = self_map
-            .get(&rec.probe.dimension)
-            .copied()
-            .unwrap_or(0.0);
         let cal_01 = if self_ceil > 0.0 { (detail.raw_similarity / self_ceil).clamp(0.0, 1.0) } else { 0.0 };
 
         let preview: String = rec.probe.user_prompt.chars().take(96).collect();
-        probe_items.push(ProbeComparisonItem {
+        let mut item=ProbeComparisonItem {
+            scoring_status:None,
+            scoring_note:None,
             probe_id: rec.probe.probe_id.clone(),
             title: rec.probe.title.clone(),
             stage: rec.probe.stage,
@@ -673,13 +670,17 @@ pub fn build_full_audit_report(
             forensic_note: detail.forensic_note,
             official_trace: rec.official_primary.clone(),
             suspect_trace: sus.clone(),
-        });
+        };
+        crate::evidence::assign_status(&mut item,self_ceil);
+        if !crate::evidence::is_scorable(&item) {item.calibrated_similarity=0.0;}
+        probe_items.push(item);
     }
 
     // Channel Dilution ("号池掺水") GMM Bimodal Clustering
     let dilution = gmm::analyze_channel_dilution(&mut probe_items);
 
-    let valid_items: Vec<_> = probe_items.iter().filter(|p| p.official_trace.is_usable() && p.suspect_trace.is_usable()).collect();
+    let evidence_summary=crate::evidence::EvidenceSummary::from_items(&probe_items);
+    let valid_items: Vec<_> = probe_items.iter().filter(|p| crate::evidence::is_scorable(p)).collect();
     let (dimension_scores, calibrated_total, raw_total, tokenizer_regression) = aggregate_scores(&valid_items, &self_map);
     let (ci_95_low, ci_95_high) = confidence_interval(&valid_items, records, &self_map);
 
@@ -689,7 +690,7 @@ pub fn build_full_audit_report(
         red_lines.push(RedLineAlert {
             code: "PARTIAL_EVIDENCE".into(), severity: "warning".into(),
             title: "部分探针未获得有效证据".into(),
-            evidence: format!("仅 {}/{} 条探针具有有效的两端响应。失败或空响应未参与评分及能力缺失判据，对应能力尚未完成验证。",valid_items.len(),probe_items.len()),
+            evidence: format!("{}未评分样本不参与本次总分、置信区间或聚类。",evidence_summary.description()),
         });
     }
     let mut hard_species_veto = false;
@@ -786,14 +787,14 @@ pub fn build_full_audit_report(
     // 样本不足时保留轨迹供排错，但不把可用性故障解释成模型身份。
     const MIN_VALID_PROBES: usize = 8;
     const MIN_VALID_RATIO: f64 = 0.8;
-    let valid_count = probe_items.iter().filter(|p| p.official_trace.is_usable() && p.suspect_trace.is_usable()).count();
+    let valid_count = evidence_summary.scored;
     let enough_evidence = valid_count >= MIN_VALID_PROBES
         && valid_count as f64 / records.len().max(1) as f64 >= MIN_VALID_RATIO
         && dimension_scores.iter().filter(|d| d.active).count() >= 3
         && records.iter().filter(|r| r.probe.dimension != ProbeDimension::LogprobsDist)
             .all(|r| self_map.get(&r.probe.dimension).is_some_and(|mean| *mean > 0.0));
     let (verdict, verdict_summary) = if !enough_evidence {
-        (VerdictLevel::Inconclusive, format!("有效对照样本仅 {}/{} 条，证据不足，无法判断模型一致性。请根据下方采样诊断核查预算、思考参数、接口响应及基准质量。", valid_count, records.len()))
+        (VerdictLevel::Inconclusive, format!("实际可评分 {}/{} 条，未满足裁决所需的证据覆盖或自洽校准要求。至少需要 {} 条、{:.0}% 探针可评分并覆盖至少 3 个有效维度；请根据证据明细核查缺失原因。", valid_count, records.len(),MIN_VALID_PROBES,MIN_VALID_RATIO*100.0))
     } else if hard_species_veto || calibrated_total < 75.0 {
         (
             VerdictLevel::SpoofedOrReplaced,
@@ -839,6 +840,8 @@ pub fn build_full_audit_report(
     };
 
     AuditReport {
+        scoring_revision:crate::evidence::SCORING_REVISION,
+        evidence_summary,
         id: report_id,
         report_title,
         created_at,

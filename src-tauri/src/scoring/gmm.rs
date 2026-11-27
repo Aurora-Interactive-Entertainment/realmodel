@@ -25,8 +25,7 @@ impl Gaussian {
 
 /// 同时建模相似度和相对首包延迟；相对官方延迟抵消不同探针长度的影响。
 pub fn analyze_channel_dilution(items: &mut [ProbeComparisonItem]) -> DilutionAnalysis {
-    let indices: Vec<_> = items.iter().enumerate().filter(|(_,p)| p.official_trace.is_usable()
-        && p.suspect_trace.is_usable() && p.calibrated_similarity.is_finite()
+    let indices: Vec<_> = items.iter().enumerate().filter(|(_,p)| crate::evidence::is_scorable(p) && p.calibrated_similarity.is_finite()
         && p.suspect_trace.timing.ttft_ms.is_finite() && p.official_trace.timing.ttft_ms.is_finite()
         && p.suspect_trace.timing.ttft_ms > 0.0 && p.official_trace.timing.ttft_ms > 0.0)
         .map(|(i,_)| i).collect();

@@ -7,6 +7,10 @@ pub(crate) fn answer_for(probe: &CanonicalProbeRequest) -> CanonicalTrace {
         timing: StreamTiming { ttft_ms: 300.0, total_ms: 600.0, ..Default::default() }, ..Default::default() };
     if let Some(plan)=&probe.execution {trace.diagnostics.request=crate::diagnostics::snapshot(&serde_json::json!({"max_completion_tokens":plan.output_tokens,"temperature":probe.temperature}),plan.clone());}
     trace.text = match &probe.rubric {
+        ProbeRubric::LogprobsBranching=>{
+            trace.logprobs=vec![TokenLogprobStep {token:"alpha".into(),logprob:0.8f64.ln(),top_candidates:vec![TokenCandidateProb {token:"alpha".into(),logprob:0.8f64.ln()},TokenCandidateProb {token:"beta".into(),logprob:0.2f64.ln()}]}];
+            "alpha".into()
+        },
         ProbeRubric::TieBreakerChoice { valid_tokens } => valid_tokens[0].clone(),
         ProbeRubric::BpeBoundaryExact { expected_answer } => expected_answer.clone(),
         ProbeRubric::SystemPromptSniffer { canary_token, .. } => format!("{} {}", "word ".repeat(100), canary_token),
@@ -35,6 +39,7 @@ pub(crate) fn fixture() -> (OfficialBaselineSummary, Vec<BaselineProbeRecord>, V
         .into_iter()
         .map(|mut probe| {
             probe.execution=Some(crate::execution::ExecutionPlan {dialect:crate::execution::ApiDialect::OpenAi,
+                budget_retry_mode:Default::default(),
                 sampling:Default::default(),reasoning_mode:crate::execution::ReasoningMode::ProviderDefault,
                 output_tokens:crate::execution::DEFAULT_OUTPUT_TOKENS,omit_optional:false});
             let trace = answer_for(&probe);
@@ -54,7 +59,7 @@ pub(crate) fn fixture() -> (OfficialBaselineSummary, Vec<BaselineProbeRecord>, V
         model_id: "fixture".into(), protocol: ProtocolType::OpenAiChat,
         tier: AuditTier::Quick, enable_vision: false, seed_hex,
         created_at: "2026-11-27 12:00:00".into(), probe_count: records.len(),
-        supports_logprobs: false, supports_native_thinking: false,
+        supports_logprobs: true, supports_native_thinking: false,
         self_baselines: compute_self_baselines(&records),
     };
     (summary, records, traces)

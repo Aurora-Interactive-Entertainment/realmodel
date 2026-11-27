@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from "react";
 import {TraceDiagnosticsPanel} from "./TraceDiagnosticsPanel";
-import {anomalyLabel,comparisonPresentation,isScoredProbe,LOW_SIMILARITY_THRESHOLD,probeDisplayNote,probeDisplayTitle,requestCompleted} from "../lib/reportPresentation";
+import {anomalyLabel,comparisonPresentation,isScoredProbe,LOW_SIMILARITY_THRESHOLD,normalizeReportEvidence,probeDisplayNote,probeDisplayTitle,requestCompleted,SCORING_REVISION,visibleReportAlerts} from "../lib/reportPresentation";
+import {EvidenceSummaryPanel} from "./EvidenceSummaryPanel";
 import { toPng } from "html-to-image";
 import {
   AlertOctagon,
@@ -39,9 +40,12 @@ interface ReportDetailViewProps {
 }
 
 export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
-  report,
+  report:rawReport,
   onBack,
 }) => {
+  const report=useMemo(()=>normalizeReportEvidence(rawReport),[rawReport]);
+  const legacy=(report.scoring_revision??0)<SCORING_REVISION;
+  const alerts=visibleReportAlerts(report);
   const captureRef = useRef<HTMLDivElement | null>(null);
   const [exportingKind, setExportingKind] = useState<string | null>(null);
   const [isRenderingPdf, setIsRenderingPdf] = useState<boolean>(false);
@@ -52,7 +56,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
   const [dimFilter, setDimFilter] = useState<ProbeDimension | "all">("all");
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
 
-  const vStyle = getVerdictStyle(report.verdict);
+  const vStyle = getVerdictStyle(legacy?"inconclusive":report.verdict);
 
   const sortedProbes = useMemo(() => {
     const list = [...report.probe_items];
@@ -240,7 +244,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
                 <span
                   className={`px-3 py-1 rounded-full text-xs font-bold border ${vStyle.bgClass}`}
                 >
-                  {vStyle.label}
+                  {legacy?"历史统计结果":vStyle.label}
                 </span>
                 <span className="text-xs text-slate-400 font-mono">
                   {TIER_META[report.tier].title} · 种子 #{report.seed_hex} ·{" "}
@@ -282,7 +286,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
               </div>
 
               <p className="text-sm text-slate-200 leading-relaxed">
-                {report.verdict_summary}
+                {legacy?"原报告结论：":""}{report.verdict_summary}
               </p>
 
               {report.early_stop_reason && (
@@ -311,7 +315,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
                 {report.probe_items.length} 条探针
               </div>
 
-              {report.dilution.is_diluted_bimodal && (
+              {!legacy&&report.dilution.is_diluted_bimodal && (
                 <div className="mt-3 w-full pt-3 border-t border-slate-800 text-xs text-orange-300 font-semibold">
                   估算号池掺水率：
                   {(report.dilution.estimated_diluted_ratio * 100).toFixed(0)}%
@@ -321,10 +325,12 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
           </div>
         </div>
 
-        {/* Red-Line Veto Alerts */}
-        {report.red_line_alerts.length > 0 && (
+        <EvidenceSummaryPanel report={report}/>
+
+        {/* 证据范围与诊断使用相同的评分资格 */}
+        {alerts.length > 0 && (
           <div className="space-y-2.5">
-            {report.red_line_alerts.map((al, idx) => {
+            {alerts.map((al, idx) => {
               const crit = al.severity === "critical";
               return (
                 <div
@@ -372,10 +378,10 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
                 单请求首包延迟 (TTFT) × 相似度掺水聚类
               </h3>
               <span className="text-[11px] font-mono text-slate-400">
-                ΔBIC = {report.dilution.delta_bic.toFixed(1)}
+                {legacy?"历史聚类未重算":`ΔBIC = ${report.dilution.delta_bic.toFixed(1)}`}
               </span>
             </div>
-            <DilutionScatterChart probes={report.probe_items} />
+            {legacy?<p className="py-12 text-sm text-slate-400">历史聚类可能包含当前未评分的样本，暂不作为当前规则下的结论展示。</p>:<DilutionScatterChart probes={report.probe_items} />}
           </div>
         </div>
 
@@ -387,7 +393,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
                 GMM 双峰号池掺水聚类结论
               </div>
               <p className="text-slate-400 leading-relaxed">
-                {report.dilution.summary}
+                {legacy?"当前证据资格已重新核验；聚类需要使用新规则生成报告后再判断。":report.dilution.summary}
               </p>
             </div>
             <div className="bg-slate-950/80 border border-slate-800 rounded-xl p-3.5">
@@ -419,7 +425,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
                   <th className="py-2.5 px-3">原始匹配度</th>
                   <th className="py-2.5 px-3">官方自洽上限</th>
                   <th className="py-2.5 px-3 w-48">校准同源相似度</th>
-                  <th className="py-2.5 px-3">探针数</th>
+                  <th className="py-2.5 px-3">{legacy?"原采样数":"可评分数"}</th>
                   <th className="py-2.5 pl-3">取证诊断</th>
                 </tr>
               </thead>

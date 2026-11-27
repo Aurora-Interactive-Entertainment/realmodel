@@ -273,6 +273,7 @@ impl AppStorage {
             let js = r.map_err(|e| e.to_string())?;
             if let Ok(rep) = serde_json::from_str::<AuditReport>(&js) {
                 items.push(AuditReportListItem {
+                    scoring_revision:rep.scoring_revision,
                     id: rep.id,
                     report_title: rep.report_title,
                     created_at: rep.created_at,
@@ -303,7 +304,9 @@ impl AppStorage {
                 |row| row.get(0),
             )
             .map_err(|_| format!("未找到报告 ID: {}", report_id))?;
-        serde_json::from_str(&js).map_err(|e| format!("解析报告数据失败: {}", e))
+        let mut report:AuditReport=serde_json::from_str(&js).map_err(|e| format!("解析报告数据失败: {}", e))?;
+        crate::evidence::annotate_report(&mut report);
+        Ok(report)
     }
 
     pub fn delete_report(&self, report_id: &str) -> Result<(), String> {

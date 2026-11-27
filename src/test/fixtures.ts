@@ -22,7 +22,7 @@ export function probe(overrides: Partial<ProbeComparisonItem> = {}): ProbeCompar
 }
 
 export function report(overrides: Partial<AuditReport> = {}): AuditReport {
-  return { id: "rep-1", report_title: "测试报告", created_at: "2026-11-27", tier: "standard", seed_hex: "abcdef",
+  return { scoring_revision:1,id: "rep-1", report_title: "测试报告", created_at: "2026-11-27", tier: "standard", seed_hex: "abcdef",
     reference_mode: "saved_baseline", baseline_id: "base-1", baseline_name: "测试基准", official_model_id: "fixture-model",
     official_protocol: "open_ai_chat", suspect_label: "测试渠道", suspect_protocol: "open_ai_chat", suspect_host_masked: "https://example.com",
     suspect_model_id: "fixture-model", calibrated_similarity: 95, raw_similarity: 90, ci_95_low: 91, ci_95_high: 99,
@@ -41,6 +41,14 @@ export function report(overrides: Partial<AuditReport> = {}): AuditReport {
 export function reportItem(overrides: Partial<AuditReportListItem> = {}): AuditReportListItem {
   const r = report();
   return { ...r, dilution_rate: 0, red_line_count: 0, ...overrides };
+}
+
+// 最新报告的脱敏最小复现：请求均结束，但缺概率与参数差异分别排除。
+export function evidenceReport(legacy=false):AuditReport {
+  return report({scoring_revision:legacy?0:1,report_title:legacy?"历史报告证据复核":"评分资格验收",
+    red_line_alerts:legacy?[{code:"PARTIAL_EVIDENCE",title:"旧计数",severity:"warning",evidence:"99/100"}]:[],
+    probe_items:Array.from({length:100},(_,index)=>probe({probe_id:`p${index}`,dimension:index<18?"logprobs_dist":"lexical_style",
+      suspect_trace:index===18?trace({error:"采样条件不一致",diagnostics:{request:{parameters:{}},failure_kind:"parameter_mismatch",attempts:[]}}):trace()}))});
 }
 
 // 真实报告 TIE-20 的非敏感最小复现场景：请求完成，但选择策略不同。
