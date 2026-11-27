@@ -73,7 +73,12 @@ fn read_windows_system_proxy() -> Option<String> {
         return None;
     }
     let raw_server: String = settings.get_value("ProxyServer").ok()?;
-    let trimmed = raw_server.trim();
+    parse_proxy_server(&raw_server)
+}
+
+#[cfg(windows)]
+pub(crate) fn parse_proxy_server(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
@@ -109,7 +114,7 @@ pub fn mask_endpoint_host(base_url: &str) -> String {
             None => format!("{}://{}", scheme, host),
         }
     } else {
-        clean.split('?').next().unwrap_or(clean).to_string()
+        "无效接口地址".to_string()
     }
 }
 
@@ -144,12 +149,14 @@ pub async fn execute_probe_with_retry(
         match res {
             Ok(mut trace) => {
                 trace.timing.retry_count = attempt;
+                redact_credentials(&mut trace, endpoint.api_key.0.trim());
                 postprocess_trace(&mut trace, probe);
+                if trace.error.is_some() { return trace; }
                 if !trace.is_usable() {
                     trace.error = Some("响应缺少有效正文或完整工具调用".into());
                 } else if trace.finish_reason.is_none() {
                     trace.error = Some("响应未包含正常结束标记".into());
-                } else if matches!(trace.finish_reason.as_deref(), Some("length" | "max_tokens" | "MAX_TOKENS" | "incomplete" | "SAFETY" | "RECITATION" | "content_filter")) {
+                } else if !matches!(trace.finish_reason.as_deref(), Some("stop" | "end_turn" | "tool_calls" | "function_call" | "stop_sequence" | "completed" | "STOP")) {
                     trace.error = Some("输出被截断或拦截，不能作为有效验真样本".into());
                 }
                 return trace;
@@ -168,6 +175,37 @@ pub async fn execute_probe_with_retry(
                 return failed;
             }
         }
+    }
+}
+
+fn redact_credentials(trace: &mut CanonicalTrace, secret: &str) {
+    if secret.is_empty() { return; }
+    fn scrub(value: &mut serde_json::Value, secret: &str) -> bool {
+        match value {
+            serde_json::Value::String(text) if text.contains(secret) => {
+                *text = text.replace(secret, "[REDACTED_API_KEY]"); true
+            }
+            serde_json::Value::Array(values) => {
+                let mut changed = false;
+                for value in values { changed |= scrub(value,secret); }
+                changed
+            }
+            serde_json::Value::Object(values) => {
+                let mut changed = false;
+                for (key,mut value) in std::mem::take(values) {
+                    changed |= scrub(&mut value,secret) || key.contains(secret);
+                    values.insert(key.replace(secret,"[REDACTED_API_KEY]"),value);
+                }
+                changed
+            }
+            _ => false,
+        }
+    }
+    // 连成功响应也视为不可信输入，覆盖正文、思考、工具 JSON 与概率 token 的回显。
+    let mut value = serde_json::to_value(&*trace).unwrap_or_default();
+    if scrub(&mut value, secret) {
+        *trace = serde_json::from_value(value).unwrap_or_default();
+        trace.error = Some("响应回显当前 API Key，已脱敏并排除此样本".into());
     }
 }
 
@@ -297,7 +335,7 @@ pub async fn test_endpoint_connection(
         ok: true,
         latency_ms: trace.timing.ttft_ms,
         model_echo: endpoint.model_id.clone(),
-        supports_streaming: trace.timing.chunk_count >= 1,
+        supports_streaming: trace.streamed,
         supports_logprobs: !trace.logprobs.is_empty(),
         supports_native_thinking: trace.has_native_thinking_block,
         message: format!(

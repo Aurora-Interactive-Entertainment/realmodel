@@ -122,10 +122,10 @@ export const BaselinesManagerView: React.FC<BaselinesManagerViewProps> = ({
       <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="text-lg font-bold text-slate-100">
-            官方原版模型基准资产库（免凭据永久复用）
+            官方原版模型基准资产库（免凭据复用）
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            仅存储官方模型的探针题目、响应分布、Tokenizer 计量与双次自洽波动基线，不含任何 API Key，可安全跨设备分享。
+            保存探针、参考响应、计量与自洽基线，不保存 API Key 配置。导入文件及响应正文的来源和内容需由使用者确认。
           </p>
         </div>
 
@@ -158,7 +158,7 @@ export const BaselinesManagerView: React.FC<BaselinesManagerViewProps> = ({
         <div className="bg-slate-900 border border-indigo-500/40 rounded-2xl p-5 space-y-4">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-bold text-slate-100">
-              连接官方接口录制新基准快照（API Key 用完即焚）
+              连接参考接口录制新基准快照（任务结束清空密钥输入）
             </h3>
             <div className="flex flex-wrap gap-1.5">
               {OFFICIAL_PRESETS.map((p) => (

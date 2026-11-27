@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { api, getVerdictStyle, OFFICIAL_PRESETS } from "../lib/api";
+import { api, formatReportScore, getVerdictStyle, OFFICIAL_PRESETS } from "../lib/api";
 import { escapeHtml } from "../lib/security";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -55,5 +55,6 @@ it("每种裁决有明确样式，外部标题不能注入 HTML", () => {
   }
   expect(escapeHtml('<img src="x" onerror=\'attack()\'>&')).toBe("&lt;img src=&quot;x&quot; onerror=&#39;attack()&#39;&gt;&amp;");
   expect(escapeHtml("正常中文")).toBe("正常中文");
+  expect(formatReportScore({verdict:"inconclusive",calibrated_similarity:99})).toBe("无法判断");
   expect(OFFICIAL_PRESETS.every((preset) => new URL(preset.base_url).protocol === "https:")).toBe(true);
 });

@@ -6,7 +6,7 @@ import {
   Search,
   Trash2,
 } from "lucide-react";
-import { getVerdictStyle, TIER_META } from "../lib/api";
+import { formatReportScore, getVerdictStyle, TIER_META } from "../lib/api";
 import type { AuditReportListItem } from "../types";
 
 interface ReportsHistoryViewProps {
@@ -109,7 +109,7 @@ export const ReportsHistoryView: React.FC<ReportsHistoryViewProps> = ({
                 {comparedItems
                   .slice()
                   .sort(
-                    (a, b) => b.calibrated_similarity - a.calibrated_similarity
+                    (a, b) => Number(a.verdict === "inconclusive") - Number(b.verdict === "inconclusive") || b.calibrated_similarity - a.calibrated_similarity
                   )
                   .map((item) => {
                     const vs = getVerdictStyle(item.verdict);
@@ -124,11 +124,10 @@ export const ReportsHistoryView: React.FC<ReportsHistoryViewProps> = ({
                         <td
                           className={`py-2.5 px-3 font-mono font-black text-sm ${vs.textClass}`}
                         >
-                          {item.calibrated_similarity.toFixed(1)}%
+                          {formatReportScore(item)}
                         </td>
                         <td className="py-2.5 px-3 font-mono text-slate-400">
-                          [{item.ci_95_low.toFixed(1)}%,{" "}
-                          {item.ci_95_high.toFixed(1)}%]
+                          {item.verdict === "inconclusive" ? "—" : `[${item.ci_95_low.toFixed(1)}%, ${item.ci_95_high.toFixed(1)}%]`}
                         </td>
                         <td className="py-2.5 px-3 font-mono text-orange-300">
                           {item.dilution_rate > 0
@@ -218,10 +217,10 @@ export const ReportsHistoryView: React.FC<ReportsHistoryViewProps> = ({
 
                   <div className="text-right w-28">
                     <div className={`text-xl font-black font-mono ${vs.textClass}`}>
-                      {item.calibrated_similarity.toFixed(1)}%
+                      {formatReportScore(item)}
                     </div>
                     <div className="text-[10px] text-slate-500 font-mono">
-                      CI [{item.ci_95_low.toFixed(0)}~{item.ci_95_high.toFixed(0)}%]
+                      {item.verdict === "inconclusive" ? "有效样本不足" : `CI [${item.ci_95_low.toFixed(0)}~${item.ci_95_high.toFixed(0)}%]`}
                     </div>
                   </div>
 

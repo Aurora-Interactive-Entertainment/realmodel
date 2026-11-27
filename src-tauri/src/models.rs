@@ -274,6 +274,8 @@ pub struct StreamTiming {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct CanonicalTrace {
+    #[serde(default)]
+    pub streamed: bool,
     pub text: String,
     pub thinking_text: Option<String>,
     pub has_native_thinking_block: bool,

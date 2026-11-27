@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import {
   api,
+  formatReportScore,
   getVerdictStyle,
   PROTOCOL_LABELS,
   TIER_META,
@@ -119,9 +120,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
       await new Promise<void>((resolve) =>
         requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
       );
-      const footerSummary = `${report.suspect_label} vs 官方 ${report.official_model_id} · 校准同源相似度 ${report.calibrated_similarity.toFixed(
-        1
-      )}% (${vStyle.label})`;
+      const footerSummary = `${report.suspect_label} vs 参考 ${report.official_model_id} · ${formatReportScore(report)} (${vStyle.label})`;
       const pages = await captureElementToA4PdfPages(
         captureRef.current,
         report.report_title,
@@ -300,11 +299,10 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
               <div
                 className={`text-5xl font-black tracking-tight ${vStyle.textClass}`}
               >
-                {report.calibrated_similarity.toFixed(1)}%
+                {formatReportScore(report)}
               </div>
               <div className="text-xs text-slate-400 font-mono mt-2">
-                95% CI [{report.ci_95_low.toFixed(1)}%,{" "}
-                {report.ci_95_high.toFixed(1)}%]
+                {report.verdict === "inconclusive" ? "有效证据不足，不提供统计区间" : `Bootstrap 95% CI [${report.ci_95_low.toFixed(1)}%, ${report.ci_95_high.toFixed(1)}%]`}
               </div>
               <div className="text-[11px] text-slate-500 mt-1">
                 未校准原始分 {report.raw_similarity.toFixed(1)}% · 共{" "}
@@ -404,7 +402,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
                 </p>
               ) : (
                 <p className="text-slate-500">
-                  至少一端未在流式响应中返回 usage.input_tokens，已由 BPE 子词切片探针替代校验。
+                  有效计量样本或输入长度变化不足，未生成可靠的线性回归结果。
                 </p>
               )}
             </div>
@@ -488,7 +486,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
         {isRenderingPdf && (
           <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 space-y-3">
             <h3 className="text-sm font-bold text-slate-100">
-              关键异常探针双栏实锤摘要（Top 6 低分样本）
+                关键差异探针双栏摘要（Top 6 低分样本）
             </h3>
             <div className="space-y-3">
               {[...report.probe_items]
@@ -547,7 +545,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
           <div>
             <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
               <Code2 className="w-4 h-4 text-indigo-400" />
-              实锤样本双栏 Diff 取证台（默认按异常程度排序）
+              探针样本双栏对照（默认按差异程度排序）
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
               点击任意探针展开对比官方原版与待测提供商的完整正文、原生思考链、Tool AST 与微秒级吐字时序。

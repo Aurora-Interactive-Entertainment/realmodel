@@ -143,9 +143,20 @@ fn pdf_rejects_invalid_images_and_builds_multiple_pages() {
     assert!(build_pdf_from_jpeg_pages(&[]).is_err());
     let invalid = PdfPagePayload {width_px:10,height_px:10,jpeg_base64:"invalid".into()};
     assert!(build_pdf_from_jpeg_pages(&[invalid]).is_err());
-    let bytes = [0xff,0xd8,0xff,0xd9];
+    let mut bytes = Vec::new();
+    let pixels = vec![240;1190*1684*3];
+    image::codecs::jpeg::JpegEncoder::new(&mut bytes).encode(&pixels,1190,1684,image::ExtendedColorType::Rgb8).unwrap();
     let page = PdfPagePayload {width_px:1190,height_px:1684,jpeg_base64:base64::engine::general_purpose::STANDARD.encode(bytes)};
     let pdf = build_pdf_from_jpeg_pages(&[page.clone(),page]).unwrap();
     assert!(pdf.starts_with(b"%PDF-1.4"));
     assert!(String::from_utf8_lossy(&pdf).contains("/Count 2"));
+}
+
+#[test]
+#[ignore = "先运行 npm run test:visual 生成真实浏览器页面"]
+fn pdf_browser_roundtrip() {
+    let output = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/visual-qa");
+    let pages: Vec<crate::export::PdfPagePayload> = serde_json::from_slice(&std::fs::read(output.join("pages.json")).unwrap()).unwrap();
+    let pdf = crate::export::build_pdf_from_jpeg_pages(&pages).unwrap();
+    std::fs::write(output.join("report.pdf"),pdf).unwrap();
 }

@@ -137,3 +137,21 @@ fn sse_preserves_utf8_and_rejects_protocol_errors() {
     parser.push(b"data: {\"x\":").unwrap();
     assert!(parser.finish().is_err());
 }
+
+#[test]
+fn pdf_rejects_jpeg_signature_without_image_data() {
+    use base64::Engine;
+    let page = crate::export::PdfPagePayload {width_px:1190,height_px:1684,
+        jpeg_base64:base64::engine::general_purpose::STANDARD.encode([0xff,0xd8,0xff,0xd9])};
+    assert!(crate::export::build_pdf_from_jpeg_pages(&[page]).is_err());
+}
+
+#[tokio::test]
+async fn successful_response_must_not_persist_echoed_credentials() {
+    use crate::test_support::{MockResponse,MockServer};
+    let server = MockServer::start(|_| MockResponse::sse("data: {\"choices\":[{\"delta\":{\"content\":\"test-secret-never-persist\"},\"finish_reason\":\"stop\"}]}\n\n".into())).await;
+    let (_,records,_) = fixture();
+    let trace = crate::adapters::execute_probe_with_retry(&crate::adapters::build_system_http_client(),&server.endpoint(ProtocolType::OpenAiChat),&records[0].probe).await;
+    assert!(!serde_json::to_string(&trace).unwrap().contains("test-secret-never-persist"));
+    assert!(!trace.is_usable());
+}

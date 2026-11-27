@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import {
   api,
+  BASELINE_PROBE_REVISION,
   OFFICIAL_PRESETS,
   PROTOCOL_LABELS,
   TIER_META,
@@ -179,7 +180,7 @@ export const AuditWizardView: React.FC<AuditWizardViewProps> = ({
         return;
       }
       const rank = { quick: 0, standard: 1, deep: 2 };
-      if (!selectedBaseline || selectedBaseline.probe_revision !== 2) {
+      if (!selectedBaseline || selectedBaseline.probe_revision !== BASELINE_PROBE_REVISION) {
         setValidationError("基准版本不兼容，请使用当前版本重新采集");
         return;
       }
@@ -258,7 +259,7 @@ export const AuditWizardView: React.FC<AuditWizardViewProps> = ({
               跨协议同源指纹对测台 · 零凭据持久化架构
             </div>
             <div className="text-xs text-slate-400">
-              所有 API Key 仅在内存单次使用且绝不落盘；官方模型跑完一次后基准自动留存，后续测试任意第三方渠道可免官方配置直接复用。
+              API Key 不保存为接口配置，任务结束后清空输入。参考基准保存探针与响应，后续对比可免填参考端配置直接复用。
             </div>
           </div>
         </div>

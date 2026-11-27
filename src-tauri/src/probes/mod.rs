@@ -43,8 +43,8 @@ pub fn derive_seed_bytes(seed_input: Option<&str>) -> (String, [u8; 32]) {
             .wrapping_mul(37)
             .wrapping_add((i as u8).wrapping_mul(13));
     }
-    for i in 0..32 {
-        seed32[i] = seed32[i]
+    for (i, value) in seed32.iter_mut().enumerate() {
+        *value = value
             .rotate_left(((i % 7) + 1) as u32)
             .wrapping_add((i as u8).wrapping_mul(53));
     }

@@ -31,6 +31,7 @@ crc32fast = "1.4"
 zeroize = { version = "1.8", features = ["derive"] }
 rfd = "0.15"
 tiktoken-rs = "0.6"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"

@@ -162,6 +162,12 @@ export function getVerdictStyle(verdict: VerdictLevel) {
   }
 }
 
+export function formatReportScore(report: Pick<AuditReport, "verdict" | "calibrated_similarity">): string {
+  return report.verdict === "inconclusive" ? "无法判断" : `${report.calibrated_similarity.toFixed(1)}%`;
+}
+
+export const BASELINE_PROBE_REVISION = 2;
+
 export const api = {
   testConnection: (endpoint: EphemeralEndpointConfig) =>
     invoke<ConnectionTestResult>("test_connection", { endpoint }),

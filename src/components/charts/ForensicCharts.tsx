@@ -31,6 +31,7 @@ export const DimensionRadarChart: React.FC<RadarProps> = ({ dimensions }) => {
     );
 
     chart.setOption({
+      animation: !(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false),
       backgroundColor: "transparent",
       tooltip: {
         trigger: "item",
@@ -70,6 +71,7 @@ export const DimensionRadarChart: React.FC<RadarProps> = ({ dimensions }) => {
             {
               value: officialEnvelope,
               name: "官方自洽校准锚点 (100%)",
+              itemStyle: { color: "#10b981" },
               symbol: "none",
               lineStyle: {
                 color: "#10b981",
@@ -139,8 +141,9 @@ export const DilutionScatterChart: React.FC<ScatterProps> = ({ probes }) => {
     }
 
     chart.setOption({
+      animation: !(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false),
       backgroundColor: "transparent",
-      grid: { top: 26, right: 22, bottom: 52, left: 46 },
+      grid: { top: 26, right: 28, bottom: 72, left: 46 },
       tooltip: {
         trigger: "item",
         backgroundColor: "#0f172a",
@@ -194,19 +197,21 @@ export const DilutionScatterChart: React.FC<ScatterProps> = ({ probes }) => {
             lineStyle: { type: "dashed", width: 1 },
             data: [
               {
-                yAxis: 93,
+                yAxis: 92.5,
                 lineStyle: { color: "rgba(16,185,129,0.55)" },
                 label: {
-                  formatter: "93% 满血线",
+                  formatter: "92.5% 一致性参考线",
+                  position: "insideEndTop",
                   color: "#34d399",
                   fontSize: 10,
                 },
               },
               {
-                yAxis: 78,
+                yAxis: 75,
                 lineStyle: { color: "rgba(244,63,94,0.55)" },
                 label: {
-                  formatter: "78% 同源警戒线",
+                  formatter: "75% 差异参考线",
+                  position: "insideEndBottom",
                   color: "#fb7185",
                   fontSize: 10,
                 },

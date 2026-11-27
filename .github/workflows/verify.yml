@@ -1,0 +1,36 @@
+name: 业务验证
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verification:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+          cache: npm
+      - name: 安装依赖
+        run: npm ci
+      - name: 前端业务覆盖率门禁
+        run: npm run test:coverage
+      - name: 前端生产构建
+        run: npm run build
+      - name: 安装 Rust 覆盖率工具
+        run: |
+          rustup update stable --no-self-update
+          rustup component add llvm-tools-preview
+          cargo install cargo-llvm-cov --locked --version 0.9.1
+      - name: Rust 业务覆盖率门禁
+        run: cargo coverage --manifest-path src-tauri/Cargo.toml
+      - name: Rust 静态检查
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --locked --lib -- -D warnings
+      - name: 静态浏览器及原生 PDF 导出验证
+        run: npm run test:visual

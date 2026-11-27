@@ -1,41 +1,77 @@
-# RealModel — 大模型同源验真与官方相似度取证系统
+# RealModel
 
-**RealModel** 是基于 **Tauri v2 + 纯原生 Rust 探测引擎 + React 19 + Apache ECharts** 构建的桌面端大模型验真工具，用于验证第三方模型服务商（API 中转站、聚合网关、云推理平台）提供的模型与官方原版模型是否为同一模型，并输出经官方自洽波动校准的**可靠同源相似度**与多维取证报告。
+RealModel 是基于 Tauri v2、Rust、React 19 与 Apache ECharts 的桌面模型行为对比工具。它采集参考端与待测端在同一组动态探针上的响应，提供自洽校准、差异诊断、可复用基准和报告导出。
 
-## 核心特性
+## 结果的含义
 
-1. **零凭据落盘 · 官方基准免配复用**
-   - 所有 API Key 均采用 `ZeroizeOnDrop` 内存态单次使用并在任务结束后立即擦除，**绝不写入本地 SQLite 数据库或任何导出文件**。
-   - 官方模型只需运行一次，其动态探针集、响应分布、Tokenizer 计量与双次自洽波动基线即自动沉淀至本地基准库；后续测试任意第三方渠道可直接**零官方 Token 消耗、免填官方配置**一键重放对比，并支持导出/导入 `.realbase.json` 纯净基准包。
-2. **多协议统一适配与国内外官方一键预设**
-   - 原生支持 `OpenAI Chat (/v1/chat/completions)`、`OpenAI Responses (/v1/responses)`、`Anthropic Messages (/v1/messages)` 与 `Google Gemini Native (v1beta)`，支持“官方原生协议 vs 第三方兼容协议”跨协议对齐测试。
-   - 内置 **Anthropic、OpenAI、Google Gemini、DeepSeek、阿里云百炼 Qwen、Kimi (Moonshot)、MiniMax、智谱 GLM** 官方接口一键模板。
-3. **六维动态反作弊探针体系**
-   - **D1 词法与微习惯指纹**：14 维排版/标点/结构特征向量 + `T=0` 平局决断锚点。
-   - **D2 概率分布散度（自适应灰盒）**：内置 Logprobs 概率公理防伪校验 + Top-K **Jensen-Shannon 散度 ($D_{JS}$)**，精准识别 FP8 降 INT4 量化。
-   - **D3 分词斜率与套壳嗅探**：利用多长度探针 `usage.input_tokens` 最小二乘回归（$y = \beta x + \alpha$）自动分离**跨家族模型替换（$\beta \neq 1$）**与**网关注入隐藏 System Prompt（$\alpha \gg 0, \beta \approx 1$）**，辅以 BPE 子词切片与省流压制嗅探。
-   - **D4 思考链（Thinking）验真**：区分协议原生思考块与正文 `<think>` 文本伪装，核验思考长度占比。
-   - **D5 能力断崖与原生 Tool Use**：多步符号状态机追踪 + 多字段 JSON Schema 原生工具调用 AST 校验。
-   - **D6 长上下文深水区截断检测 + 可选视觉探针**：`15% / 45% / 75% / 90%` 四位点动态交叉凭证（抓拍中段偷截断）+ 纯 Rust 程序化合成几何网格 PNG 视觉计数探针。
-4. **自洽基线校准相似度 + GMM 号池掺水聚类**
-   - 以官方模型双次独立采样的天然随机波动上限归一化为 `100%` 基准，给出 `Bootstrap 95% 置信区间` 与硬性红线一票否决告警。
-   - 对每条请求独立评分并与微秒级 `TTFT` 首包延迟联合执行双分量高斯混合模型（`GMM`）$\Delta\text{BIC}$ 检验，精准识别“70% 真渠道 + 30% 低价假渠道”的负载均衡**号池掺水**行为。
-5. **五格式一键取证导出（含多页高清 PDF）**
-   - 支持导出**多页 A4 高清防断行 PDF 报告**、**零外部依赖单文件交互式 HTML 报告**、**高清一图流分享长图（PNG）**、**Markdown 报告**及 **JSON 原始取证包**。
+报告描述的是本次有效探针范围内的行为一致性，不能单独证明模型权重身份、量化位宽、服务来源或真实流量配比。界面区分行为高度一致、存在一致性差异、疑似混合渠道、行为显著不一致及证据不足。
 
-## 本地开发与打包命令
+- 请求失败、空输出、未完成生成和密钥回显不作为有效样本参与相似度聚合。
+- 有效样本少于 8 条、有效比例不足 80%、有效维度不足或缺少自洽校准时，不提供确定性结论。
+- Bootstrap 95% 区间使用按维度分层重采样，重算校准和计量惩罚，并纳入自洽锚点波动。它是有限样本下的统计估计，不代表真实模型身份的概率。
+- 混合模式分析同时使用相似度与相对参考端首包延迟；还要求同一维度内部出现分化，避免将能力强弱直接解释成渠道混用。
+- 参考端和导入基准的来源由使用者确认。结构校验不能认证第三方基准的来源。
+
+## 已实现功能
+
+### 端点与协议
+
+支持 OpenAI Chat、OpenAI Responses、Anthropic Messages 和 Gemini Native，包含流式响应、工具调用、思考内容、计量与可用的概率数据适配。Chat 与 Anthropic 同时支持非流式 JSON 响应。Responses 支持原生 Logprobs 请求与解析。
+
+预设填写常用厂商地址和协议；模型 ID 与可用能力取决于账户、模型版本及上游接口。遇到不支持的可选参数时进行有界兼容重试，未开放的能力不会被当作已经验证。
+
+### 探针与评分
+
+包含词法习惯、概率分布、分词计量与提示词差异、可见思考内容、符号状态追踪、原生工具参数、长上下文凭证和可选视觉计数探针。工具参数同时检查必需字段、类型、枚举和期望值。
+
+Quick / Standard / Deep 分别生成 18 / 46 / 96 条基础探针；视觉模式额外增加 1 / 2 / 4 条。采集参考基准还会重复执行自洽锚点，实际请求数因此高于基础探针数。
+
+### 基准资产与任务
+
+- 采集、保存、重命名、删除和导入导出 `.realbase.json` 基准包。
+- 复用已保存基准时不发送参考端请求。
+- 当前基准格式为 `realmodel.baseline.v2`；旧版基准需要重新采集，历史报告仍可读取。
+- 降档重放按维度保留自洽锚点；不允许用低档基准执行高档测试，也不允许从无视觉基准中启用视觉测试。
+- 乱序抽样只改变已有题目的选择和顺序，不能保证绕过上游请求缓存。
+- 同时只运行一个验真或基准采集任务。取消会释放本地在途请求及重试等待，已经被上游处理的请求仍可能计费。
+
+### 报告与导出
+
+支持历史搜索、多渠道横向对照、六维雷达图、时序散点图、按维度及异常筛选、正文与思考内容及工具调用对照。
+
+可导出 JSON 结构化取证包、独立交互 HTML、Markdown 摘要、PNG 概览及多页 A4 PDF。PDF 为图像页面，包含概览和关键差异摘要；需要全部结构化轨迹时使用 JSON。PDF 生成前验证 JPEG 图像结构、像素内容与尺寸。
+
+### 凭据处理
+
+接口配置中的 API Key 不写入数据库或报告结构。Rust 密钥包装在销毁时清零，验真和采集结束后清空前端密钥输入。上游错误正文不直接持久化；成功响应中回显的当前密钥会被脱敏并排除该样本。
+
+前端字符串、IPC 与 HTTP 库可能产生由运行时管理的内存副本，因此不承诺整个进程所有内存副本都能立即物理擦除。导入文件与模型正文也不等同于已经通过通用敏感信息审查，分享前应确认内容。
+
+## 构建与验证
+
+需要 Node.js 24、Rust stable、Windows MSVC 构建工具和 WebView2。
 
 ```powershell
-# 1. 安装前端依赖
-npm install
+npm ci
+npm run build
+npm test
+npm run test:coverage
+cargo test --manifest-path src-tauri/Cargo.toml --locked
 
-# 2. 启动 Tauri 桌面开发模式（热重载）
-npm run tauri dev
+# Rust 覆盖率工具只需安装一次
+rustup component add llvm-tools-preview
+cargo install cargo-llvm-cov --locked --version 0.9.1
+cargo coverage --manifest-path src-tauri/Cargo.toml
 
-# 3. 运行 Rust 核心算法与跨协议流式 E2E 单元测试
-cd src-tauri
-cargo test
+# 使用已安装的 Edge 从本地静态文件验证界面、PNG 与原生 PDF，不启动开发服务
+npm run test:visual
 
-# 4. 构建生产环境安装包 (.exe / .msi)
+# 生产安装包构建
 npm run tauri build
 ```
+
+前端覆盖率门禁检查行、语句、分支和函数均不低于 80%；覆盖全部业务 TS/TSX，排除测试代码、纯类型与启动入口。Rust 门禁检查业务行、区域和函数均不低于 80%，并要求每个业务源文件的行覆盖率不低于 80%；排除测试代码、程序入口与原生对话框命令边界。业务校验、探测引擎、适配器、评分、存储和导出均纳入统计。
+
+前端覆盖率报告位于 `coverage/index.html`，Rust 报告位于 `src-tauri/target/llvm-cov/html/index.html`。GitHub Actions 使用相同检查。自动测试采用本地可控接口，不消耗真实模型 Token。
+
+协议依据：[OpenAI Responses](https://developers.openai.com/api/reference/resources/responses/methods/create)、[Responses 流事件](https://developers.openai.com/api/reference/resources/responses/streaming-events)、[Claude 流事件](https://platform.claude.com/docs/en/build-with-claude/streaming)。

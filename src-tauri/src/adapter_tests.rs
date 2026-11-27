@@ -91,6 +91,7 @@ async fn chat_and_anthropic_nonstream_fallbacks_preserve_structure() {
         assert_eq!(trace.tool_calls[0].arguments_json.as_ref().unwrap()["ok"],true);
         assert_eq!(trace.usage.input_tokens,Some(12));
         assert!(trace.error.is_none());
+        assert!(!trace.streamed);
     }
 }
 
@@ -106,4 +107,31 @@ async fn responses_requests_and_parses_logprobs() {
     let trace = execute_probe_with_retry(&build_system_http_client(),&server.endpoint(ProtocolType::OpenAiResponses),&probe).await;
     assert!(trace.error.is_none());
     assert_eq!(trace.logprobs.len(),1);
+}
+
+#[tokio::test]
+async fn gemini_parses_probability_candidates_without_claiming_hidden_thoughts_are_visible() {
+    let server=MockServer::start(|_| MockResponse::sse(format!("data: {}\n\n",json!({
+        "candidates":[{"content":{"parts":[{"text":"A"}]},"finishReason":"STOP","logprobsResult":{
+            "chosenCandidates":[{"token":"A","logProbability":-0.2}],
+            "topCandidates":[{"candidates":[{"token":"A","logProbability":-0.2},{"token":"B","logProbability":-2.0}]}]}}],
+        "usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":1,"thoughtsTokenCount":20}})))).await;
+    let trace=execute_probe_with_retry(&build_system_http_client(),&server.endpoint(ProtocolType::GeminiNative),&probes()[0]).await;
+    assert_eq!(trace.logprobs.len(),1);
+    assert_eq!(trace.logprobs[0].top_candidates.len(),2);
+    assert_eq!(trace.usage.reasoning_tokens,Some(20));
+    assert!(!trace.has_native_thinking_block);
+}
+
+#[tokio::test]
+async fn transient_rate_limit_retries_and_preserves_retry_count() {
+    use std::sync::{Arc,atomic::{AtomicUsize,Ordering}};
+    let count=Arc::new(AtomicUsize::new(0));
+    let requests=count.clone();
+    let server=MockServer::start(move |_| {
+        if requests.fetch_add(1,Ordering::SeqCst)==0 {MockResponse{status:429,body:"rate limited".into(),content_type:"application/json",delay_ms:0}}
+        else {MockResponse::sse("data: {\"choices\":[{\"delta\":{\"content\":\"READY\"},\"finish_reason\":\"stop\"}]}\n\n".into())}
+    }).await;
+    let trace=execute_probe_with_retry(&build_system_http_client(),&server.endpoint(ProtocolType::OpenAiChat),&probes()[0]).await;
+    assert!(trace.error.is_none());assert_eq!(trace.timing.retry_count,1);assert_eq!(count.load(Ordering::SeqCst),2);
 }

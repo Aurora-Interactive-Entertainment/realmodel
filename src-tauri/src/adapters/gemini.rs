@@ -228,6 +228,7 @@ async fn run_gemini_inner(
     let timing = compute_stream_timing(ttft_ms, total_ms, &chunk_times, chars);
 
     Ok(CanonicalTrace {
+        streamed: true,
         text: text_out,
         thinking_text: if thinking_out.is_empty() {
             None

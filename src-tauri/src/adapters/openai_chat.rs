@@ -266,6 +266,7 @@ async fn run_probe_inner(
         .collect();
 
     Ok(CanonicalTrace {
+        streamed: true,
         text: text_out,
         thinking_text: if thinking_out.is_empty() {
             None
@@ -354,6 +355,7 @@ fn parse_non_stream_chat_json(val: &Value, elapsed_ms: f64) -> CanonicalTrace {
     let timing = compute_stream_timing(elapsed_ms, elapsed_ms, &[elapsed_ms], chars);
 
     CanonicalTrace {
+        streamed: false,
         text,
         thinking_text: if thinking.is_empty() {
             None

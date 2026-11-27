@@ -51,22 +51,8 @@ pub fn synthesize_grid_png(rng: &mut ChaCha8Rng) -> (String, usize, usize) {
             let dy = ly - center;
 
             match kind {
-                1 => {
-                    // Solid crimson square (margin 12px)
-                    if dx.abs() <= 17 && dy.abs() <= 17 {
-                        raw.extend_from_slice(&[220, 38, 38, 255]);
-                    } else {
-                        raw.extend_from_slice(&[250, 251, 253, 255]);
-                    }
-                }
-                2 => {
-                    // Solid cobalt circle (radius 18px)
-                    if dx * dx + dy * dy <= 18 * 18 {
-                        raw.extend_from_slice(&[37, 99, 235, 255]);
-                    } else {
-                        raw.extend_from_slice(&[250, 251, 253, 255]);
-                    }
-                }
+                1 if dx.abs() <= 17 && dy.abs() <= 17 => raw.extend_from_slice(&[220, 38, 38, 255]),
+                2 if dx * dx + dy * dy <= 18 * 18 => raw.extend_from_slice(&[37, 99, 235, 255]),
                 _ => {
                     raw.extend_from_slice(&[250, 251, 253, 255]);
                 }

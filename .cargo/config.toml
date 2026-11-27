@@ -1,0 +1,3 @@
+[alias]
+# 覆盖所有业务模块，排除测试代码、程序入口和原生对话框命令边界。
+coverage = ["llvm-cov", "--lib", "--locked", "--html", "--fail-under-lines", "80", "--fail-under-file-lines", "80", "--fail-under-regions", "80", "--fail-under-functions", "80", "--ignore-filename-regex", "(tests\\.rs|test_support\\.rs|commands\\.rs|lib\\.rs|main\\.rs)$"]

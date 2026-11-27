@@ -27,10 +27,12 @@ pub fn render_markdown_report(r: &AuditReport) -> String {
     ));
 
     md.push_str("## 1. 核心裁决结论\n\n");
-    md.push_str(&format!(
+    if r.verdict == VerdictLevel::Inconclusive {
+        md.push_str("- **校准行为相似度**：无法判断（有效证据不足，不提供统计区间）\n");
+    } else { md.push_str(&format!(
         "- **校准同源相似度**：**{:.1}%**（95% 置信区间：`[{:.1}%, {:.1}%]`，未校准原始匹配度 `{:.1}%`）\n",
         r.calibrated_similarity, r.ci_95_low, r.ci_95_high, r.raw_similarity
-    ));
+    )); }
     md.push_str(&format!("- **最终定性裁决**：**{}**\n", r.verdict.badge_text()));
     md.push_str(&format!("- **综合判词**：{}\n\n", r.verdict_summary));
 
@@ -350,8 +352,8 @@ pub fn render_standalone_html_report(r: &AuditReport) -> String {
       </div>
       <div style="text-align:right;background:#090d16;padding:16px 22px;border-radius:12px;border:1px solid #1f2937;">
         <div style="font-size:12px;color:#94a3b8;">自洽校准同源相似度</div>
-        <div style="font-size:44px;font-weight:900;color:{accent};line-height:1.1;">{cal_sim:.1}%</div>
-        <div style="font-size:12px;color:#94a3b8;margin-top:4px;">95% CI [{ci_low:.1}%, {ci_high:.1}%] · 原始分 {raw_sim:.1}%</div>
+        <div style="font-size:44px;font-weight:900;color:{accent};line-height:1.1;">{score_display}</div>
+        <div style="font-size:12px;color:#94a3b8;margin-top:4px;">{interval_display}</div>
       </div>
     </div>
   </div>
@@ -416,10 +418,8 @@ function filterCards(mode, btn) {{
         sus_model = esc_html(&r.suspect_model_id),
         sus_proto = esc_html(r.suspect_protocol.display_name()),
         summary = esc_html(&r.verdict_summary),
-        cal_sim = r.calibrated_similarity,
-        ci_low = r.ci_95_low,
-        ci_high = r.ci_95_high,
-        raw_sim = r.raw_similarity,
+        score_display = if r.verdict == VerdictLevel::Inconclusive { "无法判断".into() } else { format!("{:.1}%",r.calibrated_similarity) },
+        interval_display = if r.verdict == VerdictLevel::Inconclusive { "有效证据不足，不提供统计区间".into() } else { format!("Bootstrap 95% CI [{:.1}%, {:.1}%] · 原始分 {:.1}%",r.ci_95_low,r.ci_95_high,r.raw_similarity) },
         alerts_html = alerts_html,
         radar_svg = radar_svg,
         scatter_svg = scatter_svg,
@@ -555,12 +555,17 @@ pub struct PdfPagePayload {
 /// Preserves CJK fonts, dark-theme gradients, and ECharts visualizations with zero font-missing issues.
 pub fn build_pdf_from_jpeg_pages(pages: &[PdfPagePayload]) -> Result<Vec<u8>, String> {
     use base64::Engine;
+    const MAX_PAGES: usize = 200;
+    const MAX_PAGE_PIXELS: u64 = 16_000_000;
+    const MAX_DOCUMENT_BYTES: usize = 64 * 1024 * 1024;
 
     if pages.is_empty() {
         return Err("没有可写入 PDF 的页面图像数据".to_string());
     }
+    if pages.len() > MAX_PAGES { return Err("PDF 页数超过 200 页上限".into()); }
 
     let mut decoded_pages: Vec<(u32, u32, Vec<u8>)> = Vec::with_capacity(pages.len());
+    let mut total_bytes = 0;
     for (idx, p) in pages.iter().enumerate() {
         let clean_b64 = p
             .jpeg_base64
@@ -570,10 +575,18 @@ pub fn build_pdf_from_jpeg_pages(pages: &[PdfPagePayload]) -> Result<Vec<u8>, St
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(clean_b64.trim())
             .map_err(|e| format!("第 {} 页 JPEG Base64 解码失败: {}", idx + 1, e))?;
-        if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
-            return Err(format!("第 {} 页不是有效的 JPEG 图像流", idx + 1));
+        total_bytes += bytes.len();
+        if total_bytes > MAX_DOCUMENT_BYTES { return Err("PDF 图像总量超过 64 MiB 上限".into()); }
+        let reader = image::ImageReader::with_format(std::io::Cursor::new(&bytes),image::ImageFormat::Jpeg);
+        let (width,height) = reader.into_dimensions().map_err(|_| format!("第 {} 页 JPEG 结构无效",idx+1))?;
+        if width == 0 || height == 0 || (width,height) != (p.width_px,p.height_px)
+            || u64::from(width)*u64::from(height) > MAX_PAGE_PIXELS {
+            return Err(format!("第 {} 页尺寸不匹配或超过图像上限",idx+1));
         }
-        decoded_pages.push((p.width_px.max(1), p.height_px.max(1), bytes));
+        let decoded = image::load_from_memory_with_format(&bytes,image::ImageFormat::Jpeg)
+            .map_err(|_| format!("第 {} 页 JPEG 像素解码失败",idx+1))?;
+        if decoded.color() != image::ColorType::Rgb8 { return Err("PDF 页面需要 RGB JPEG 图像".into()); }
+        decoded_pages.push((width, height, bytes));
     }
 
     let mut out: Vec<u8> = Vec::with_capacity(256 * 1024);
@@ -641,8 +654,8 @@ pub fn build_pdf_from_jpeg_pages(pages: &[PdfPagePayload]) -> Result<Vec<u8>, St
     let xref_count = total_objects + 1;
     out.extend_from_slice(format!("xref\n0 {}\n", xref_count).as_bytes());
     out.extend_from_slice(b"0000000000 65535 f \r\n");
-    for obj_id in 1..=total_objects {
-        out.extend_from_slice(format!("{:010} 00000 n \r\n", offsets[obj_id]).as_bytes());
+    for offset in offsets.iter().skip(1) {
+        out.extend_from_slice(format!("{:010} 00000 n \r\n", offset).as_bytes());
     }
 
     let trailer = format!(

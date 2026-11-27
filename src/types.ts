@@ -131,6 +131,7 @@ export interface StreamTiming {
 }
 
 export interface CanonicalTrace {
+  streamed?: boolean;
   text: string;
   thinking_text?: string | null;
   has_native_thinking_block: boolean;

@@ -100,7 +100,7 @@ pub fn compare_trace_pair(
                     js_divergence: Some(1.0),
                     logprobs_fabricated: true,
                     anomaly_tags,
-                    forensic_note: "待测端返回的 Logprobs 违反概率公理或呈固定常数伪造特征！".to_string(),
+                    forensic_note: "待测端概率数据不满足有效分布约束，需核查上游或协议转换".to_string(),
                     middle_context_dropped: false,
                 };
             }
@@ -686,8 +686,7 @@ pub fn build_full_audit_report(
 
     if let Some(reg) = &tokenizer_regression {
         if !reg.tokenizer_consistent && reg.r_squared >= 0.80 {
-            // Note: across different protocols (e.g. Anthropic Messages vs OpenAI Chat), chat template wrapper overhead affects intercept alpha, NOT slope beta!
-            // Slope beta != 1.0 means the underlying BPE vocabulary itself is a different model family!
+            // usage 属于上游自报计量，斜率差异不能单独证明分词器或模型身份。
             hard_species_veto = true;
             red_lines.push(RedLineAlert {
                 code: "TOKENIZER_MISMATCH".to_string(),
@@ -730,8 +729,8 @@ pub fn build_full_audit_report(
         red_lines.push(RedLineAlert {
             code: "FABRICATED_LOGPROBS".to_string(),
             severity: "critical".to_string(),
-            title: "检出伪造 Logprobs 概率报文（一票否决）".to_string(),
-            evidence: "待测接口返回的候选对数概率和越界或呈固定常数序列，属网关层伪造返回。".to_string(),
+            title: "Logprobs 概率数据不合法".to_string(),
+            evidence: "候选概率总和越界、存在重复候选或选中 token 的概率不一致，需核查上游与协议转换。".to_string(),
         });
     }
 
@@ -740,7 +739,7 @@ pub fn build_full_audit_report(
         let detail_msg = if sus_faked_think_tag_count > 0 {
             "官方返回协议原生 Thinking 块，而待测端仅在普通文本中拼接 `<think>` 标签（疑似非原生封装或旧版逆向转发）。"
         } else {
-            "官方稳定返回原生 Thinking 思考链，而待测端完全缺失思考输出（疑似将推理模型偷换为普通非思考模型或阉割全部思考预算）。"
+            "参考端返回原生思考内容，待测端未返回可见原生思考内容。可能涉及协议可见性、参数或模型能力差异，不能据此认定模型被替换。"
         };
         red_lines.push(RedLineAlert {
             code: "NATIVE_THINKING_MISSING".to_string(),
@@ -756,7 +755,7 @@ pub fn build_full_audit_report(
             code: "NATIVE_TOOL_MISSING".to_string(),
             severity: "critical".to_string(),
             title: "原生结构化 Tool Calling 能力失效".to_string(),
-            evidence: "官方正常输出结构化函数调用 AST，待测端无法触发原生 tool_calls（常见于网页端逆向转 API 假渠道）。".to_string(),
+            evidence: "参考端输出原生函数调用，待测端未返回该结构，需排查接口能力与请求配置。".to_string(),
         });
     }
 
@@ -766,7 +765,7 @@ pub fn build_full_audit_report(
             code: "LONG_CONTEXT_TRUNCATED".to_string(),
             severity: "critical".to_string(),
             title: "长上下文深水区（45%~75%）暗桩丢失".to_string(),
-            evidence: "官方完整召回全段 4 处深水区凭证，待测端丢失中段信息（疑似网关暗中截断上下文或中间摘要压缩省钱）。".to_string(),
+            evidence: "参考端命中中段凭证，待测端缺失对应信息；上下文截断、检索能力或生成波动均可能造成差异。".to_string(),
         });
     }
 
@@ -780,7 +779,7 @@ pub fn build_full_audit_report(
             severity: "critical".to_string(),
             title: "待测渠道请求失败率过高".to_string(),
             evidence: format!(
-                "共 {}/{} 条探测请求发生 HTTP/流中断错误，大幅拉低有效同源分。",
+                "共 {}/{} 条探测请求失败，已排除其相似度；有效样本不足时不作一致性裁决。",
                 failed_requests,
                 probe_items.len()
             ),
@@ -793,7 +792,10 @@ pub fn build_full_audit_report(
     const MIN_VALID_RATIO: f64 = 0.8;
     let valid_count = probe_items.iter().filter(|p| p.official_trace.is_usable() && p.suspect_trace.is_usable()).count();
     let enough_evidence = valid_count >= MIN_VALID_PROBES
-        && valid_count as f64 / records.len().max(1) as f64 >= MIN_VALID_RATIO;
+        && valid_count as f64 / records.len().max(1) as f64 >= MIN_VALID_RATIO
+        && dimension_scores.iter().filter(|d| d.active).count() >= 3
+        && records.iter().filter(|r| r.probe.dimension != ProbeDimension::LogprobsDist)
+            .all(|r| self_map.get(&r.probe.dimension).is_some_and(|mean| *mean > 0.0));
     let (verdict, verdict_summary) = if !enough_evidence {
         (VerdictLevel::Inconclusive, format!("有效对照样本仅 {}/{} 条，证据不足，无法判断模型一致性。请检查鉴权、网络、协议及基准质量后重试。", valid_count, records.len()))
     } else if hard_species_veto || calibrated_total < 75.0 {
@@ -811,7 +813,7 @@ pub fn build_full_audit_report(
         (
             VerdictLevel::DilutedPool,
             format!(
-                "综合校准相似度为 {:.1}%，但单请求聚类检出显著双峰分化：约 {:.0}% 流量与官方满血模型吻合（均值 {:.1}%），约 {:.0}% 流量混入低质/异构渠道（均值 {:.1}%），判定为负载均衡“号池掺水”。",
+                "综合校准行为相似度为 {:.1}%，样本呈双峰：高分簇约 {:.0}%（均值 {:.1}%），低分簇约 {:.0}%（均值 {:.1}%）。这是疑似混合行为线索，需要独立验证，不能直接等同于真实流量配比。",
                 calibrated_total,
                 dilution.estimated_authentic_ratio * 100.0,
                 dilution.high_cluster_mean,
@@ -827,7 +829,7 @@ pub fn build_full_audit_report(
                 calibrated_total,
                 ci_95_low,
                 ci_95_high,
-                if wrapper_or_cap_veto { "能力阉割/前置提示词注入等" } else { "轻微分布偏移与" }
+                if wrapper_or_cap_veto { "能力可见性或计量等" } else { "分布偏移等" }
             ),
         )
     } else {

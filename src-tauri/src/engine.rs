@@ -122,7 +122,7 @@ where
     let mut supports_logprobs = false;
     let mut supports_native_thinking = false;
 
-    for (probe, prim) in probes.into_iter().zip(primary_traces.into_iter()) {
+    for (probe, prim) in probes.into_iter().zip(primary_traces) {
         if !prim.logprobs.is_empty() {
             supports_logprobs = true;
         }
@@ -442,7 +442,7 @@ where
     C: FnMut(&CanonicalProbeRequest, &CanonicalTrace),
 {
     // 有界并发按完成顺序反馈；取消时释放整个请求集合和重试等待，不遗留后台任务。
-    let mut pending = stream::iter(probes.to_vec().into_iter().enumerate()).map(|(idx,probe)| async move {
+    let mut pending = stream::iter(probes.iter().cloned().enumerate()).map(|(idx,probe)| async move {
         let trace = execute_probe_with_retry(client, endpoint, &probe).await;
         (idx, probe, trace)
     }).buffer_unordered(CONCURRENCY_LIMIT);

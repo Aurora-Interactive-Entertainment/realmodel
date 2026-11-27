@@ -19,6 +19,8 @@ mod test_support;
 mod lifecycle_tests;
 #[cfg(test)]
 mod adapter_tests;
+#[cfg(test)]
+mod domain_tests;
 
 use std::sync::Arc;
 

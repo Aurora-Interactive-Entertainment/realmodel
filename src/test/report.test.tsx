@@ -74,3 +74,10 @@ it("图表管理生命周期并转义外部提示框内容", () => {
   expect(option.series[0].data).toHaveLength(1); expect(option.series[1].data).toHaveLength(1);
   scatter.unmount();
 });
+
+it("证据不足不展示为高分认证或狭窄置信区间", () => {
+  render(<ReportDetailView report={report({verdict:"inconclusive",calibrated_similarity:99.9})} onBack={vi.fn()} />);
+  expect(screen.getByText("无法判断")).toBeTruthy();
+  expect(screen.getByText("有效证据不足，不提供统计区间")).toBeTruthy();
+  expect(screen.queryByText("99.9%")).toBeNull();
+});
