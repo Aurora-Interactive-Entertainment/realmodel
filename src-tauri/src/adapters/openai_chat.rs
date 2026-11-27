@@ -28,10 +28,13 @@ pub async fn run_probe(
     probe: &CanonicalProbeRequest,
 ) -> Result<CanonicalTrace, AdapterCallError> {
     // First attempt with full requested capabilities; if 400/422 due to unsupported logprobs/stream_options/temp, degrade gracefully
-    match run_probe_inner(client, endpoint, probe, probe.request_logprobs, true, true).await {
+    match run_probe_inner(client, endpoint, probe, probe.request_logprobs, true, true, true).await {
         Ok(t) => Ok(t),
         Err(e) if matches!(e.status, Some(400 | 422)) => {
-            run_probe_inner(client, endpoint, probe, false, false, false).await
+            match run_probe_inner(client, endpoint, probe, false, false, false, true).await {
+                Err(e) if matches!(e.status, Some(400 | 422)) => run_probe_inner(client, endpoint, probe, false, false, false, false).await,
+                result => result,
+            }
         }
         Err(e) => Err(e),
     }
@@ -44,6 +47,7 @@ async fn run_probe_inner(
     with_logprobs: bool,
     with_stream_options: bool,
     with_temperature: bool,
+    modern_token_limit: bool,
 ) -> Result<CanonicalTrace, AdapterCallError> {
     let url = build_chat_url(&endpoint.base_url);
     let mut messages: Vec<Value> = Vec::new();
@@ -69,9 +73,10 @@ async fn run_probe_inner(
     let mut body = json!({
         "model": endpoint.model_id,
         "messages": messages,
-        "max_tokens": probe.max_tokens,
         "stream": true,
     });
+    body[if modern_token_limit { "max_completion_tokens" } else { "max_tokens" }] = json!(probe.output_budget());
+    if with_temperature && probe.thinking_budget.is_some() { body["reasoning_effort"] = json!("medium"); }
 
     if with_temperature {
         body["temperature"] = json!(probe.temperature);
@@ -382,7 +387,7 @@ fn parse_openai_usage(u: &Value, usage: &mut TokenUsage) {
     }
 }
 
-fn parse_openai_logprobs(lp_arr: &[Value], out: &mut Vec<TokenLogprobStep>) {
+pub(super) fn parse_openai_logprobs(lp_arr: &[Value], out: &mut Vec<TokenLogprobStep>) {
     for item in lp_arr {
         let token = item
             .get("token")

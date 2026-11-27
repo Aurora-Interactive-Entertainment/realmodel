@@ -226,6 +226,11 @@ pub struct CanonicalProbeRequest {
     pub rubric: ProbeRubric,
 }
 
+impl CanonicalProbeRequest {
+    /// 输出上限包含思考 token，为最终答案保留探针原定预算。
+    pub fn output_budget(&self) -> u32 { self.max_tokens.saturating_add(self.thinking_budget.unwrap_or(0)) }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct NormalizedToolCall {
     pub name: String,

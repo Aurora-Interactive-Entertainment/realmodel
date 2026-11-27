@@ -17,6 +17,8 @@ mod regression_tests;
 mod test_support;
 #[cfg(test)]
 mod lifecycle_tests;
+#[cfg(test)]
+mod adapter_tests;
 
 use std::sync::Arc;
 

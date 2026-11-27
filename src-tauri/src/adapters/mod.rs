@@ -125,6 +125,9 @@ pub async fn execute_probe_with_retry(
     endpoint: &EphemeralEndpointConfig,
     probe: &CanonicalProbeRequest,
 ) -> CanonicalTrace {
+    if let Err(error) = crate::baseline::validate_endpoint(endpoint) {
+        return CanonicalTrace { error: Some(error), ..Default::default() };
+    }
     let max_retries = 2u8;
     let mut attempt = 0u8;
 
@@ -146,7 +149,7 @@ pub async fn execute_probe_with_retry(
                     trace.error = Some("响应缺少有效正文或完整工具调用".into());
                 } else if trace.finish_reason.is_none() {
                     trace.error = Some("响应未包含正常结束标记".into());
-                } else if matches!(trace.finish_reason.as_deref(), Some("length" | "max_tokens" | "MAX_TOKENS" | "incomplete" | "SAFETY" | "RECITATION")) {
+                } else if matches!(trace.finish_reason.as_deref(), Some("length" | "max_tokens" | "MAX_TOKENS" | "incomplete" | "SAFETY" | "RECITATION" | "content_filter")) {
                     trace.error = Some("输出被截断或拦截，不能作为有效验真样本".into());
                 }
                 return trace;
@@ -253,7 +256,7 @@ pub fn compute_stream_timing(
 }
 
 pub fn is_retryable_status(status: u16) -> bool {
-    matches!(status, 408 | 429 | 500 | 502 | 503 | 504 | 524)
+    matches!(status, 408 | 429 | 500 | 502 | 503 | 504 | 524 | 529)
 }
 
 pub async fn test_endpoint_connection(

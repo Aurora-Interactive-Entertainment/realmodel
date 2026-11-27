@@ -557,6 +557,7 @@ export const AuditWizardView: React.FC<AuditWizardViewProps> = ({
                     <button
                       type="button"
                       onClick={() => setShowOffKey(!showOffKey)}
+                      aria-label={showOffKey ? "隐藏官方密钥" : "显示官方密钥"}
                       className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 cursor-pointer"
                     >
                       {showOffKey ? (
@@ -713,6 +714,7 @@ export const AuditWizardView: React.FC<AuditWizardViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowSusKey(!showSusKey)}
+                    aria-label={showSusKey ? "隐藏待测密钥" : "显示待测密钥"}
                   className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 cursor-pointer"
                 >
                   {showSusKey ? (

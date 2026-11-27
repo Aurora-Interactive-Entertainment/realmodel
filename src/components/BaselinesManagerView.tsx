@@ -251,6 +251,7 @@ export const BaselinesManagerView: React.FC<BaselinesManagerViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowKey(!showKey)}
+                  aria-label={showKey ? "隐藏密钥" : "显示密钥"}
                   className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 cursor-pointer"
                 >
                   {showKey ? (

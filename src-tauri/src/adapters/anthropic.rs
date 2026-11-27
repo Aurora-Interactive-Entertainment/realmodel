@@ -65,7 +65,7 @@ async fn run_anthropic_inner(
 
     let budget = probe.thinking_budget.unwrap_or(1024).max(1024);
     let max_tokens = if enable_thinking {
-        probe.max_tokens.max(budget + 512)
+        probe.max_tokens.saturating_add(budget)
     } else {
         probe.max_tokens
     };

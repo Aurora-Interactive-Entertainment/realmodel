@@ -1,0 +1,76 @@
+import React from "react";
+import { beforeEach, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { api } from "../lib/api";
+import { toPng } from "html-to-image";
+import { captureElementToA4PdfPages } from "../lib/pdfExport";
+import { ReportDetailView } from "../components/ReportDetailView";
+import { DimensionRadarChart, DilutionScatterChart } from "../components/charts/ForensicCharts";
+import { report, probe, trace } from "./fixtures";
+
+const chart = vi.hoisted(() => ({ setOption: vi.fn(), resize: vi.fn(), dispose: vi.fn() }));
+vi.mock("echarts/core", () => ({ use: vi.fn(), init: vi.fn(() => chart) }));
+vi.mock("html-to-image", () => ({ toPng: vi.fn() }));
+vi.mock("../lib/pdfExport", () => ({ captureElementToA4PdfPages: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+const click = (name: string | RegExp) => fireEvent.click(screen.getByRole("button", { name }));
+
+beforeEach(() => {
+  vi.restoreAllMocks(); vi.clearAllMocks();
+  vi.mocked(toPng).mockResolvedValue("data:image/png;base64,AA==");
+  vi.mocked(captureElementToA4PdfPages).mockResolvedValue([{width_px:1190,height_px:1684,jpeg_base64:"AA=="}]);
+});
+
+it("报告展示两端证据，支持维度、异常与聚类筛选", () => {
+  const r = report({early_stopped:true,early_stop_reason:"按有效证据停止",
+    red_line_alerts:[{code:"a",severity:"critical",title:"关键告警",evidence:"具体证据"},{code:"b",severity:"warning",title:"提示告警",evidence:"提示证据"}]});
+  r.dilution.is_diluted_bimodal = true; r.dilution.estimated_diluted_ratio = 0.3;
+  const back = vi.fn();
+  const view = render(<ReportDetailView report={r} onBack={back} />);
+  expect(screen.getByText("关键告警")).toBeTruthy();
+  click(/p2.*工具探针/);
+  expect(screen.getByText(/正文内嵌 <think> 伪标签/)).toBeTruthy();
+  expect(screen.getByText(/长文本已折叠/, {exact:false})).toBeTruthy();
+  click("仅异常/低分项"); expect(screen.queryByRole("button",{name:/p1.*词法探针/})).toBeNull();
+  click("仅掺水劣化簇");
+  fireEvent.change(screen.getByRole("combobox"),{target:{value:"thinking_chain"}});
+  expect(screen.getByText("当前筛选条件下无匹配探针记录")).toBeTruthy();
+  fireEvent.change(screen.getByRole("combobox"),{target:{value:"all"}});
+  click("全部样本"); click(/p2.*工具探针/);
+  view.rerender(<ReportDetailView report={report({tokenizer_regression:null,probe_items:[probe({full_prompt:"短题目",calibrated_similarity:80,official_trace:trace({text:"",thinking_text:null,tool_calls:[]}),suspect_trace:trace({error:"请求失败",thinking_text:null,tool_calls:[],timing:{...trace().timing,is_pseudo_stream:true}})})]})} onBack={back} />);
+  click(/p1.*词法探针/); expect(screen.getByText("请求错误: 请求失败")).toBeTruthy();
+  click("返回列表"); expect(back).toHaveBeenCalledOnce();
+});
+
+it("五种报告导出处理成功、取消和写入失败", async () => {
+  const exportReport = vi.spyOn(api,"exportReportDialog").mockResolvedValue("D:/report.json");
+  const savePng = vi.spyOn(api,"savePngCardDialog").mockResolvedValue("D:/report.png");
+  const savePdf = vi.spyOn(api,"savePdfReportDialog").mockResolvedValue("D:/report.pdf");
+  render(<ReportDetailView report={report()} onBack={vi.fn()} />);
+  for (const [name,format] of [["单文件交互 HTML","html"],["Markdown","markdown"],["JSON 取证包","json"]]) {
+    click(name); await waitFor(() => expect(exportReport).toHaveBeenLastCalledWith("rep-1",format));
+    await waitFor(() => expect((screen.getByRole("button",{name}) as HTMLButtonElement).disabled).toBe(false));
+  }
+  click(/一图流分享长图/); await screen.findByText(/高清长图已保存/);
+  expect(savePng).toHaveBeenCalledWith("测试报告","data:image/png;base64,AA==");
+  click("导出 PDF 报告"); await screen.findByText(/多页高清 PDF 报告（共 1 页）/);
+  expect(savePdf).toHaveBeenCalledOnce();
+  exportReport.mockResolvedValue(null); click("Markdown");
+  await waitFor(() => expect((screen.getByRole("button",{name:"Markdown"}) as HTMLButtonElement).disabled).toBe(false));
+  exportReport.mockRejectedValue(new Error("导出磁盘错误")); click("JSON 取证包"); await screen.findByText(/导出失败：Error: 导出磁盘错误/);
+  vi.mocked(toPng).mockRejectedValue(new Error("图像失败")); click(/一图流分享长图/); await screen.findByText(/生成长图失败/);
+  vi.mocked(captureElementToA4PdfPages).mockRejectedValue(new Error("分页失败")); click("导出 PDF 报告"); await screen.findByText(/导出 PDF 失败/);
+});
+
+it("图表管理生命周期并转义外部提示框内容", () => {
+  const view = render(<DimensionRadarChart dimensions={report().dimension_scores} />);
+  fireEvent(window,new Event("resize")); expect(chart.resize).toHaveBeenCalled();
+  view.unmount(); expect(chart.dispose).toHaveBeenCalled();
+  render(<DimensionRadarChart dimensions={[]} />);
+  const scatter = render(<DilutionScatterChart probes={[probe({probe_id:'<img src=x>',title:'<svg onload="attack()">'}),probe({cluster_label:"outlier",calibrated_similarity:40})]} />);
+  const option = chart.setOption.mock.calls.at(-1)![0];
+  const tooltip = option.tooltip.formatter({data:[100,95,'<img src=x>','<svg onload="attack()">']});
+  expect(tooltip).not.toContain("<img"); expect(tooltip).toContain("&lt;svg");
+  expect(option.series[0].data).toHaveLength(1); expect(option.series[1].data).toHaveLength(1);
+  scatter.unmount();
+});

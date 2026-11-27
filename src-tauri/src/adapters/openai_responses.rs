@@ -60,8 +60,9 @@ async fn run_responses_inner(
     let mut body = json!({
         "model": endpoint.model_id,
         "input": input_val,
-        "max_output_tokens": probe.max_tokens,
+        "max_output_tokens": probe.output_budget(),
         "stream": true,
+        "store": false,
     });
 
     if let Some(sys) = &probe.system_prompt {
@@ -69,6 +70,10 @@ async fn run_responses_inner(
     }
     if with_optional_params {
         body["temperature"] = json!(probe.temperature);
+        if probe.request_logprobs && probe.tools.is_empty() {
+            body["include"] = json!(["message.output_text.logprobs"]);
+            body["top_logprobs"] = json!(5);
+        }
         if probe.thinking_budget.is_some() {
             body["reasoning"] = json!({ "effort": "medium", "summary": "auto" });
         }
@@ -119,6 +124,7 @@ async fn run_responses_inner(
     let mut thinking_out = String::new();
     let mut has_native_thinking = false;
     let mut usage = TokenUsage::default();
+    let mut logprobs = Vec::new();
     let mut finish_reason: Option<String> = None;
     let mut fn_calls: BTreeMap<String, (String, String)> = BTreeMap::new();
 
@@ -134,6 +140,9 @@ async fn run_responses_inner(
             let ev_type = val.get("type").and_then(|t| t.as_str()).unwrap_or("");
             match ev_type {
                 "response.output_text.delta" => {
+                    if let Some(values) = val.get("logprobs").and_then(Value::as_array) {
+                        super::openai_chat::parse_openai_logprobs(values, &mut logprobs);
+                    }
                     if let Some(d) = val.get("delta").and_then(|v| v.as_str()) {
                         if !d.is_empty() {
                             text_out.push_str(d);
@@ -204,9 +213,6 @@ async fn run_responses_inner(
                                 .and_then(|v| v.as_u64())
                             {
                                 usage.reasoning_tokens = Some(rt as u32);
-                                if rt > 0 {
-                                    has_native_thinking = true;
-                                }
                             }
                         }
                     }
@@ -244,7 +250,7 @@ async fn run_responses_inner(
         has_native_thinking_block: has_native_thinking,
         has_faked_think_tag: false,
         tool_calls,
-        logprobs: Vec::new(),
+        logprobs,
         usage,
         timing,
         finish_reason,

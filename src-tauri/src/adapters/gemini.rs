@@ -65,7 +65,7 @@ async fn run_gemini_inner(
 
     let mut gen_config = json!({
         "temperature": probe.temperature,
-        "maxOutputTokens": probe.max_tokens,
+        "maxOutputTokens": probe.output_budget(),
     });
 
     if with_logprobs && probe.tools.is_empty() {
@@ -162,9 +162,6 @@ async fn run_gemini_inner(
                     .map(|v| v as u32);
                 if let Some(th) = um.get("thoughtsTokenCount").and_then(|v| v.as_u64()) {
                     usage.reasoning_tokens = Some(th as u32);
-                    if th > 0 {
-                        has_native_thinking = true;
-                    }
                 }
             }
 
