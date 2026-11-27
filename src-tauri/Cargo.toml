@@ -1,0 +1,35 @@
+[package]
+name = "realmodel"
+version = "0.1.0"
+description = "RealModel - LLM Authenticity & Official Similarity Verification Desktop Suite"
+authors = ["RealModel Team"]
+edition = "2021"
+
+[lib]
+name = "realmodel_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "socks", "gzip"] }
+futures-util = "0.3"
+rusqlite = { version = "0.32", features = ["bundled"] }
+rand = "0.8"
+rand_chacha = "0.3"
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde"] }
+base64 = "0.22"
+flate2 = "1.0"
+crc32fast = "1.4"
+zeroize = { version = "1.8", features = ["derive"] }
+rfd = "0.15"
+tiktoken-rs = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.52"
