@@ -84,9 +84,9 @@ pub fn compare_trace_pair(
                 logprobs_fabricated: false,
                 anomaly_tags,
                 forensic_note: format!(
-                    "T=0 平局默认决策对比: 官方选 {:?}, 待测选 {:?}；结构相似度 {:.1}%",
-                    off_pick,
-                    sus_pick,
+                    "选择偏好比较: 官方选择 {}，待测选择 {}；结构相似度 {:.1}%",
+                    off_pick.map(String::as_str).unwrap_or("未提取到选择"),
+                    sus_pick.map(String::as_str).unwrap_or("未提取到选择"),
                     style_sim * 100.0
                 ),
                 middle_context_dropped: false,

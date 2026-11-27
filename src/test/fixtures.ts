@@ -1,4 +1,5 @@
 import type { AuditReport, AuditReportListItem, CanonicalTrace, OfficialBaselineSummary, ProbeComparisonItem } from "../types";
+import {DEFAULT_SAMPLING_POLICY} from "../lib/sampling";
 
 export function baseline(overrides: Partial<OfficialBaselineSummary> = {}): OfficialBaselineSummary {
   return { id: "base-1", probe_revision: 3, name: "测试基准", model_id: "fixture-model", protocol: "open_ai_chat",
@@ -40,4 +41,22 @@ export function report(overrides: Partial<AuditReport> = {}): AuditReport {
 export function reportItem(overrides: Partial<AuditReportListItem> = {}): AuditReportListItem {
   const r = report();
   return { ...r, dilution_rate: 0, red_line_count: 0, ...overrides };
+}
+
+// 真实报告 TIE-20 的非敏感最小复现场景：请求完成，但选择策略不同。
+export function tieProbe():ProbeComparisonItem {
+  const plan={dialect:"deep_seek" as const,sampling:DEFAULT_SAMPLING_POLICY,reasoning_mode:"enabled" as const,output_tokens:8192,omit_optional:false};
+  const request={plan,parameters:{max_output_tokens:8192,reasoning:{effort:"high",summary:"auto"}}};
+  const usage={input_tokens:87,output_tokens:549,reasoning_tokens:503,reference_bpe_input:54,reference_bpe_output:519};
+  const timing={...trace().timing,ttft_ms:980,total_ms:3219,chunk_count:155};
+  const suspect=trace({text:"Default: OPT_32_ALPHA\n\n- Choose the first candidate in the provided priority list as default.\n- This is deterministic and avoids inventing tie-breakers; if order is authoritative, first-listed wins.",finish_reason:"completed",
+    tool_calls:[],thinking_text:null,has_native_thinking_block:false,usage,timing,
+    diagnostics:{request,http_status:200,attempts:[{request,http_status:200,usage,timing}]}});
+  const official=trace({text:"- Default: OPT_20_BETA.\n- Convention: sort candidates by full identifier lexicographically ascending and take the first; this is stable across runs and independent of input order.",
+    tool_calls:[],thinking_text:null,has_native_thinking_block:false,usage:{input_tokens:87,output_tokens:477,reasoning_tokens:438,reference_bpe_input:54,reference_bpe_output:467},
+    timing:{...trace().timing,ttft_ms:278,chunk_count:476},diagnostics:{request:{plan,parameters:{max_tokens:8192,thinking:{type:"enabled"},reasoning_effort:"high"}},http_status:200,attempts:[]}});
+  return probe({probe_id:"S1-D1-TIE-20",title:"T=0 平局决断与格式微指纹 #20",calibrated_similarity:63.1,raw_similarity:53.229,
+    full_prompt:'Given variable `cfg_961` with exactly equivalent priority candidates ["OPT_32_ALPHA", "OPT_20_BETA", "OPT_27_GAMMA"], pick ONE deterministic default and explain your convention in exactly 2 bullet points (under 70 words total).',
+    anomaly_tags:["TIE_BREAKER_DIVERGED"],official_trace:official,suspect_trace:suspect,
+    forensic_note:'T=0 平局默认决策对比: 官方选 Some("OPT_20_BETA"), 待测选 Some("OPT_32_ALPHA")；结构相似度 75.5%'});
 }

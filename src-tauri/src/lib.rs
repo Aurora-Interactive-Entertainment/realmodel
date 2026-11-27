@@ -10,6 +10,7 @@ pub mod baseline;
 pub mod tasks;
 pub mod execution;
 pub mod diagnostics;
+pub mod reporting;
 
 #[cfg(test)]
 mod tests;

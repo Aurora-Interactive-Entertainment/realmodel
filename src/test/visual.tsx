@@ -4,7 +4,7 @@ import { ReportDetailView } from "../components/ReportDetailView";
 import { AuditWizardView } from "../components/AuditWizardView";
 import { BaselinesManagerView } from "../components/BaselinesManagerView";
 import { DEFAULT_SAMPLING_POLICY } from "../lib/sampling";
-import { baseline,report, probe, trace } from "./fixtures";
+import { baseline,report, probe, trace,tieProbe } from "./fixtures";
 import "../index.css";
 
 // 只替换原生保存对话框，实际页面、图表与图像捕获均使用生产实现。
@@ -22,8 +22,9 @@ const diagnosticTrace=trace({text:"保留下来的部分答案",error:"总输出
 function VisualQa() {
   const [view,setView]=useState("report");
   return <main className="max-w-7xl mx-auto p-6">
-    <nav className="flex flex-wrap gap-4 mb-6 text-sm text-indigo-300"><button onClick={()=>setView("report")}>验收报告</button><button onClick={()=>setView("wizard")}>验收采样配置</button><button onClick={()=>setView("baselines")}>验收基准资产</button></nav>
+    <nav className="flex flex-wrap gap-4 mb-6 text-sm text-indigo-300"><button onClick={()=>setView("report")}>验收报告</button><button onClick={()=>setView("states")}>验收请求与比较状态</button><button onClick={()=>setView("wizard")}>验收采样配置</button><button onClick={()=>setView("baselines")}>验收基准资产</button></nav>
     {view==="wizard"?<AuditWizardView baselines={[]} onLaunchAudit={async()=>{}} onJumpToBaselines={()=>{}}/>:
+      view==="states"?<ReportDetailView report={report({report_title:"真实报告复现 · 请求已完成与选择偏好不同",probe_items:[tieProbe()]})} onBack={()=>{}}/>:
       view==="baselines"?<BaselinesManagerView baselines={[baseline({id:"old",name:"旧版基准保留",probe_revision:2}),baseline()]} onRefresh={async()=>{}} onSelectForAudit={()=>{}} onRecordOfficialOnly={async()=>{}}/>:
     <ReportDetailView report={report({ report_title: "回归验收 · 中文报告与图表", verdict_summary: "有效探针范围内的行为对比。该观测不能单独证明模型身份或权重精度。",
       probe_items: Array.from({length:12},(_,index) => probe({probe_id:`p${index+1}`,title:`中文响应与工具证据 ${index+1}`,calibrated_similarity:65+index*2,

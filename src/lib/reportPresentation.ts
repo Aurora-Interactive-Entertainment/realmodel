@@ -1,0 +1,55 @@
+import type {CanonicalTrace,ProbeComparisonItem} from "../types";
+
+export const LOW_SIMILARITY_THRESHOLD=82;
+const COMPLETED_REASONS=new Set(["stop","end_turn","tool_calls","function_call","stop_sequence","completed","STOP"]);
+const LABELS:Record<string,string>={TIE_BREAKER_DIVERGED:"选择偏好不同",REQUEST_ERROR:"采样未完成",FAKE_LOGPROBS:"概率数据不合法",HIGH_LOGPROBS_DRIFT:"概率分布差异",INPUT_TOKEN_MISMATCH:"输入计量差异",BPE_BOUNDARY_MISMATCH:"分词边界差异",VERBOSITY_SUPPRESSED:"回答长度差异",FAKED_THINK_TAG:"文本内嵌思考标签",CAPABILITY_CLIFF_DROP:"任务结果差异",NATIVE_TOOL_MISSING:"缺少原生工具调用",LONG_CONTEXT_TRUNCATED:"上下文信息缺失",VISION_MISMATCH:"视觉任务结果差异",PSEUDO_STREAM:"响应批次较少"};
+export const anomalyLabel=(code:string)=>LABELS[code]??code;
+
+function requestStatus(trace:CanonicalTrace):"completed"|"incomparable"|"failed"|"unknown" {
+  const completed=COMPLETED_REASONS.has(trace.finish_reason??"");
+  const status=trace.diagnostics?.http_status;
+  if(status!=null&&(status<200||status>=300))return "failed";
+  if(trace.diagnostics?.failure_kind==="parameter_mismatch"&&completed)return "incomparable";
+  if(trace.error||trace.diagnostics?.failure_kind)return "failed";
+  return completed?"completed":"unknown";
+}
+
+export const requestCompleted=(trace:CanonicalTrace)=>requestStatus(trace)==="completed";
+export function requestExecutionLabel(trace:CanonicalTrace):string {
+  return {completed:"请求已完成",incomparable:"请求已完成，样本不可比",failed:"请求未成功完成",unknown:"请求完成状态未确认"}[requestStatus(trace)];
+}
+
+function hasAnswer(trace:CanonicalTrace):boolean {
+  return Boolean(trace.text.trim())||trace.tool_calls.some(call=>call.name.trim()&&call.arguments_json&&typeof call.arguments_json==="object"&&!Array.isArray(call.arguments_json));
+}
+
+export function isScoredProbe(item:ProbeComparisonItem):boolean {
+  return [item.official_trace,item.suspect_trace].every(trace=>requestCompleted(trace)&&hasAnswer(trace))
+    && (item.dimension!=="logprobs_dist"||Boolean(item.official_trace.logprobs.length&&item.suspect_trace.logprobs.length));
+}
+
+export function comparisonPresentation(item:ProbeComparisonItem):{label:string;tone:"error"|"difference"|"neutral"} {
+  const traces=[item.official_trace,item.suspect_trace];
+  if(traces.some(trace=>trace.diagnostics?.failure_kind==="parameter_mismatch"))return {label:"采样条件不一致，未评分",tone:"neutral"};
+  if(traces.some(trace=>!requestCompleted(trace)))return {label:"采样未完成，无法比较",tone:"error"};
+  if(traces.some(trace=>!hasAnswer(trace)))return {label:"没有有效回答，未评分",tone:"neutral"};
+  if(!isScoredProbe(item))return {label:"概率证据不足，未评分",tone:"neutral"};
+  if(item.anomaly_tags.includes("TIE_BREAKER_DIVERGED"))return {label:"选择偏好不同",tone:"difference"};
+  return item.anomaly_tags.length||item.calibrated_similarity<LOW_SIMILARITY_THRESHOLD
+    ?{label:"回答存在差异",tone:"difference"}:{label:"未标记明显差异",tone:"neutral"};
+}
+
+export function probeDisplayTitle(item:ProbeComparisonItem):string {
+  return item.probe_id.includes("-TIE-")?item.title.replace(/^T=0 平局决断与格式微指纹/,"等优先级选择与格式比较"):item.title;
+}
+
+export function probeDisplayNote(item:ProbeComparisonItem):string {
+  if(!item.probe_id.includes("-TIE-"))return item.forensic_note;
+  const fixed=[item.official_trace,item.suspect_trace].every(trace=>{
+    const parameters=trace.diagnostics?.request.parameters as {temperature?:number;generationConfig?:{temperature?:number}}|undefined;
+    return (parameters?.temperature??parameters?.generationConfig?.temperature)===0;
+  });
+  // 兼容历史报告的描述，不改写原始响应或原有分数。
+  const note=item.forensic_note.replace(/^T=0 平局默认决策对比/,"选择偏好比较").replace(/Some\("([^"]+)"\)/g,"$1");
+  return `${note}。${fixed?"两端请求均发送 temperature=0":"未确认两端以 temperature=0 采样"}；单次选择差异不能单独证明模型身份。`;
+}

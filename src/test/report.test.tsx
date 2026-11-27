@@ -6,7 +6,7 @@ import { toPng } from "html-to-image";
 import { captureElementToA4PdfPages } from "../lib/pdfExport";
 import { ReportDetailView } from "../components/ReportDetailView";
 import { DimensionRadarChart, DilutionScatterChart } from "../components/charts/ForensicCharts";
-import { report, probe, trace } from "./fixtures";
+import { report, probe, trace,tieProbe } from "./fixtures";
 
 const chart = vi.hoisted(() => ({ setOption: vi.fn(), resize: vi.fn(), dispose: vi.fn() }));
 vi.mock("echarts/core", () => ({ use: vi.fn(), init: vi.fn(() => chart) }));
@@ -21,6 +21,17 @@ beforeEach(() => {
   vi.mocked(captureElementToA4PdfPages).mockResolvedValue([{width_px:1190,height_px:1684,jpeg_base64:"AA=="}]);
 });
 
+it("复现真实 TIE-20 报告：请求完成、选择不同，不出现互相矛盾的成功与失败",()=>{
+  const item=tieProbe();
+  render(<ReportDetailView report={report({probe_items:[item]})} onBack={vi.fn()}/>);
+  click(/S1-D1-TIE-20/);
+  expect(screen.getByText("采样请求：两端均已完成")).toBeTruthy();
+  expect(screen.getByText("答案对比：选择偏好不同")).toBeTruthy();
+  expect(screen.getAllByText(/请求执行 · 请求已完成/)).toHaveLength(2);
+  expect(screen.queryByText(/成功完成|无异常原因|T=0 平局|Some\(/)).toBeNull();
+  expect(screen.getByText(/单次选择差异不能单独证明模型身份/)).toBeTruthy();
+});
+
 it("报告展示两端证据，支持维度、异常与聚类筛选", () => {
   const r = report({early_stopped:true,early_stop_reason:"按有效证据停止",
     red_line_alerts:[{code:"a",severity:"critical",title:"关键告警",evidence:"具体证据"},{code:"b",severity:"warning",title:"提示告警",evidence:"提示证据"}]});
@@ -31,7 +42,7 @@ it("报告展示两端证据，支持维度、异常与聚类筛选", () => {
   click(/p2.*工具探针/);
   expect(screen.getByText(/正文内嵌 <think> 伪标签/)).toBeTruthy();
   expect(screen.getByText(/长文本已折叠/, {exact:false})).toBeTruthy();
-  click("仅异常/低分项"); expect(screen.queryByRole("button",{name:/p1.*词法探针/})).toBeNull();
+  click("仅差异/待核查项"); expect(screen.queryByRole("button",{name:/p1.*词法探针/})).toBeNull();
   click("仅掺水劣化簇");
   fireEvent.change(screen.getByRole("combobox"),{target:{value:"thinking_chain"}});
   expect(screen.getByText("当前筛选条件下无匹配探针记录")).toBeTruthy();

@@ -1,5 +1,6 @@
 import React, { useMemo, useRef, useState } from "react";
 import {TraceDiagnosticsPanel} from "./TraceDiagnosticsPanel";
+import {anomalyLabel,comparisonPresentation,isScoredProbe,LOW_SIMILARITY_THRESHOLD,probeDisplayNote,probeDisplayTitle,requestCompleted} from "../lib/reportPresentation";
 import { toPng } from "html-to-image";
 import {
   AlertOctagon,
@@ -59,7 +60,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
     return list.filter((item) => {
       if (dimFilter !== "all" && item.dimension !== dimFilter) return false;
       if (filterMode === "anomaly") {
-        return item.calibrated_similarity < 82 || item.anomaly_tags.length > 0;
+        return !isScoredProbe(item)||item.calibrated_similarity < LOW_SIMILARITY_THRESHOLD || item.anomaly_tags.length > 0;
       }
       if (filterMode === "diluted_cluster") {
         return item.cluster_label === "degraded_cluster";
@@ -500,14 +501,14 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="font-bold text-slate-100">
-                        [{p.probe_id}] {p.title}
+                        [{p.probe_id}] {probeDisplayTitle(p)}
                       </div>
                       <div className="font-mono font-bold text-amber-300">
-                        校准相似度 {p.calibrated_similarity.toFixed(1)}% · TTFT{" "}
+                        {isScoredProbe(p)?`校准相似度 ${p.calibrated_similarity.toFixed(1)}%`:"证据不足，未评分"} · TTFT{" "}
                         {p.suspect_trace.timing.ttft_ms.toFixed(0)}ms
                       </div>
                     </div>
-                    <div className="text-slate-400">{p.forensic_note}</div>
+                    <div className="text-slate-400">答案对比：{comparisonPresentation(p).label}。{probeDisplayNote(p)}</div>
                     <div className="grid grid-cols-2 gap-3 pt-1">
                       <div className="bg-slate-900/80 border border-emerald-500/20 rounded-lg p-2.5">
                         <div className="text-[11px] font-semibold text-emerald-300 mb-1">
@@ -549,7 +550,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
               探针样本双栏对照（默认按差异程度排序）
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              点击任意探针展开对比官方原版与待测提供商的完整正文、原生思考链、Tool AST 与微秒级吐字时序。
+              请求状态表示接口是否完成；答案对比表示响应内容的差异。低相似度不等于请求失败，也不能单独证明模型被替换。
             </p>
           </div>
 
@@ -574,7 +575,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
             {(
               [
                 { k: "all", lbl: "全部样本" },
-                { k: "anomaly", lbl: "仅异常/低分项" },
+                { k: "anomaly", lbl: "仅差异/待核查项" },
                 { k: "diluted_cluster", lbl: "仅掺水劣化簇" },
               ] as const
             ).map((btn) => (
@@ -601,8 +602,10 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
           ) : (
             sortedProbes.map((item) => {
               const expanded = !!expandedIds[item.probe_id];
+              const comparison=comparisonPresentation(item);
+              const scored=isScoredProbe(item);
               const scoreBadgeColor =
-                item.calibrated_similarity >= 90
+                !scored ? "text-slate-300 bg-slate-500/10 border-slate-500/30" : item.calibrated_similarity >= 90
                   ? "text-emerald-400 bg-emerald-500/10 border-emerald-500/30"
                   : item.calibrated_similarity >= 75
                   ? "text-amber-400 bg-amber-500/10 border-amber-500/30"
@@ -616,6 +619,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
                   <button
                     type="button"
                     onClick={() => toggleExpand(item.probe_id)}
+                    aria-expanded={expanded}
                     className="w-full px-4 py-3 flex items-center justify-between gap-3 hover:bg-slate-900/60 transition text-left cursor-pointer"
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
@@ -628,14 +632,15 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
                         [{item.probe_id}]
                       </span>
                       <span className="text-xs font-semibold text-slate-100 truncate">
-                        {item.title}
+                        {probeDisplayTitle(item)}
                       </span>
                       {item.anomaly_tags.map((tag) => (
                         <span
                           key={tag}
-                          className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-rose-500/15 text-rose-300 border border-rose-500/30 shrink-0"
+                          title={tag}
+                          className={`px-2 py-0.5 rounded-full text-[10px] border shrink-0 ${comparison.tone==="error"?"bg-rose-500/15 text-rose-300 border-rose-500/30":"bg-amber-500/10 text-amber-200 border-amber-500/30"}`}
                         >
-                          {tag}
+                          {anomalyLabel(tag)}
                         </span>
                       ))}
                       {item.suspect_trace.timing.is_pseudo_stream && (
@@ -652,16 +657,20 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
                       <span
                         className={`px-2.5 py-0.5 rounded-lg font-mono font-bold border ${scoreBadgeColor}`}
                       >
-                        {item.calibrated_similarity.toFixed(1)}%
+                        {scored?`相似度 ${item.calibrated_similarity.toFixed(1)}%`:"未评分"}
                       </span>
                     </div>
                   </button>
 
                   {expanded && (
                     <div className="px-4 pb-4 pt-3 border-t border-slate-800/80 space-y-3 text-xs">
+                      <div className="flex flex-wrap gap-x-5 gap-y-2 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2.5">
+                        <span className="text-slate-200">采样请求：{[item.official_trace,item.suspect_trace].every(requestCompleted)?"两端均已完成":"请查看两端请求诊断"}</span>
+                        <span className={comparison.tone==="error"?"text-rose-300":comparison.tone==="difference"?"text-amber-200":"text-slate-300"}>答案对比：{comparison.label}</span>
+                      </div>
                       <div className="text-slate-300 bg-slate-900/90 px-3 py-2 rounded-lg border border-slate-800">
-                        <strong className="text-indigo-300">取证判据：</strong>{" "}
-                        {item.forensic_note}
+                        <strong className="text-indigo-300">比较依据：</strong>{" "}
+                        {probeDisplayNote(item)}
                       </div>
 
                       <div className="bg-slate-900/60 px-3 py-2 rounded-lg border border-slate-800/70">

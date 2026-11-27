@@ -4,6 +4,10 @@ import { RadarChart, ScatterChart } from "echarts/charts";
 import { GridComponent, LegendComponent, MarkLineComponent, RadarComponent, TooltipComponent } from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
 import { escapeHtml } from "../../lib/security";
+import {probeDisplayTitle} from "../../lib/reportPresentation";
+
+const HIGH_SIMILARITY_LABEL="较高相似度样本";
+const LOW_SIMILARITY_LABEL="较低相似度或差异样本";
 echarts.use([RadarChart, ScatterChart, GridComponent, LegendComponent, MarkLineComponent, RadarComponent, TooltipComponent, CanvasRenderer]);
 import type { DimensionScore, ProbeComparisonItem } from "../../types";
 
@@ -127,7 +131,7 @@ export const DilutionScatterChart: React.FC<ScatterProps> = ({ probes }) => {
         Math.round(p.suspect_trace.timing.ttft_ms),
         Number(p.calibrated_similarity.toFixed(1)),
         p.probe_id,
-        p.title,
+        probeDisplayTitle(p),
       ];
       if (
         p.cluster_label === "degraded_cluster" ||
@@ -159,7 +163,7 @@ export const DilutionScatterChart: React.FC<ScatterProps> = ({ probes }) => {
       legend: {
         bottom: 0,
         textStyle: { color: "#94a3b8", fontSize: 11 },
-        data: ["同源正常请求簇", "疑似掺水/异常低分簇"],
+        data: [HIGH_SIMILARITY_LABEL,LOW_SIMILARITY_LABEL],
       },
       xAxis: {
         name: "TTFT (ms)",
@@ -181,7 +185,7 @@ export const DilutionScatterChart: React.FC<ScatterProps> = ({ probes }) => {
       },
       series: [
         {
-          name: "同源正常请求簇",
+          name: HIGH_SIMILARITY_LABEL,
           type: "scatter",
           symbolSize: 10,
           itemStyle: {
@@ -220,7 +224,7 @@ export const DilutionScatterChart: React.FC<ScatterProps> = ({ probes }) => {
           },
         },
         {
-          name: "疑似掺水/异常低分簇",
+          name: LOW_SIMILARITY_LABEL,
           type: "scatter",
           symbolSize: 11,
           itemStyle: {

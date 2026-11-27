@@ -68,6 +68,45 @@ fn report(summary: &OfficialBaselineSummary, records: &[BaselineProbeRecord], tr
 }
 
 #[test]
+fn report_presentation_separates_request_completion_from_observed_choice_difference() {
+    use crate::reporting::*;
+    let (summary,records,traces)=fixture();
+    let mut result=report(&summary,&records,&traces);
+    let item=&mut result.probe_items[0];
+    item.probe_id="S1-D1-TIE-20".into();item.title="T=0 平局决断与格式微指纹 #20".into();
+    item.calibrated_similarity=63.1;item.anomaly_tags=vec!["TIE_BREAKER_DIVERGED".into()];
+    item.forensic_note="T=0 平局默认决策对比: 官方选 Some(\"OPT_20_BETA\"), 待测选 Some(\"OPT_32_ALPHA\")".into();
+    item.official_trace.diagnostics.request.parameters=serde_json::json!({"max_tokens":8192});
+    item.suspect_trace.diagnostics.request.parameters=serde_json::json!({"max_output_tokens":8192});
+    assert_eq!(request_label(&item.suspect_trace),"请求已完成");
+    assert_eq!(comparison_label(item),"选择偏好不同");
+    assert_eq!(score_label(item),"63.1%");
+    assert!(display_note(item).contains("未确认两端以 temperature=0 采样"));
+    assert!(!display_note(item).contains("Some("));
+    for rendered in [crate::export::render_markdown_report(&result),crate::export::render_standalone_html_report(&result)] {
+        assert!(rendered.contains("请求已完成"));assert!(rendered.contains("选择偏好不同"));
+        assert!(!rendered.contains("T=0 平局"));assert!(!rendered.contains("Some(&quot;OPT_"));
+    }
+    let item=&mut result.probe_items[0];
+    item.official_trace.diagnostics.request.parameters=serde_json::json!({"temperature":0});
+    item.suspect_trace.diagnostics.request.parameters=serde_json::json!({"temperature":0});
+    assert!(display_note(item).contains("两端请求均发送 temperature=0"));
+    item.suspect_trace.error=Some("连接失败".into());
+    assert_eq!(request_label(&item.suspect_trace),"请求未成功完成");assert_eq!(score_label(item),"未评分");
+    assert_eq!(comparison_label(item),"采样未完成，无法比较");
+    item.suspect_trace.diagnostics.failure_kind=Some(crate::diagnostics::FailureKind::ParameterMismatch);
+    assert_eq!(request_label(&item.suspect_trace),"请求已完成，样本不可比");
+    assert_eq!(comparison_label(item),"采样条件不一致，未评分");
+    item.suspect_trace.finish_reason=Some("length".into());
+    assert_eq!(request_label(&item.suspect_trace),"请求未成功完成");
+    item.suspect_trace.error=None;item.suspect_trace.diagnostics.failure_kind=None;item.suspect_trace.finish_reason=None;
+    assert_eq!(request_label(&item.suspect_trace),"请求完成状态未确认");
+    item.suspect_trace.finish_reason=Some("stop".into());
+    item.dimension=ProbeDimension::LogprobsDist;
+    assert_eq!(comparison_label(item),"概率证据不足，未评分");
+}
+
+#[test]
 fn failed_requests_must_not_prove_model_replacement() {
     let (summary, records, mut traces) = fixture();
     for trace in &mut traces { trace.error = Some("HTTP 401".into()); }

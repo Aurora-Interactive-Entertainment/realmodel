@@ -135,7 +135,7 @@ pub fn generate_probe_suite(
             probes.push(CanonicalProbeRequest {
                 probe_id: format!("S1-D1-TIE-{:02}", i + 1),
                 execution: None,
-                title: format!("T=0 平局决断与格式微指纹 #{}", i + 1),
+                title: format!("等优先级选择与格式比较 #{}", i + 1),
                 stage: 1,
                 dimension: ProbeDimension::LexicalStyle,
                 is_self_cal_anchor: is_anchor,

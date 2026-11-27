@@ -1,4 +1,5 @@
 use crate::models::{AuditReport, VerdictLevel};
+use crate::reporting::{comparison_label,display_note,display_title,request_label,score_available,score_label};
 
 fn esc_html(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -77,7 +78,7 @@ pub fn render_markdown_report(r: &AuditReport) -> String {
     }
     md.push('\n');
 
-    md.push_str("## 4. 关键异常探针实锤对比（Top 10 低分样本）\n\n");
+    md.push_str("## 4. 探针差异与采样诊断（Top 10 低分样本）\n\n请求状态表示接口是否完成，答案差异不等于请求失败。\n\n");
     let mut sorted_items = r.probe_items.clone();
     sorted_items.sort_by(|a, b| {
         a.calibrated_similarity
@@ -87,10 +88,10 @@ pub fn render_markdown_report(r: &AuditReport) -> String {
 
     for item in sorted_items.iter().take(10) {
         md.push_str(&format!(
-            "### `[{}]` {} — 校准分 `{:.1}%`\n",
-            item.probe_id, item.title, item.calibrated_similarity
+            "### `[{}]` {} — 校准相似度 `{}`\n",
+            item.probe_id, display_title(item), score_label(item)
         ));
-        md.push_str(&format!("- **取证说明**：{}\n", item.forensic_note));
+        md.push_str(&format!("- **答案对比**：{}\n- **比较依据**：{}\n",comparison_label(item),display_note(item)));
         md.push_str(&format!(
             "- **时序遥测**：官方 TTFT `{:.0}ms` vs 待测 TTFT `{:.0}ms`（单帧均值 `{:.1}` 字符）\n",
             item.official_trace.timing.ttft_ms,
@@ -117,7 +118,7 @@ pub fn render_markdown_report(r: &AuditReport) -> String {
         ));
         for (label,trace) in [("官方",&item.official_trace),("待测",&item.suspect_trace)] {
             md.push_str(&format!("- **{label}采样状态**：{}\n\n<details><summary>{label}采样参数与重试诊断</summary><pre>{}</pre></details>\n\n",
-                esc_html(trace.error.as_deref().unwrap_or("完成")),esc_html(&serde_json::to_string_pretty(&trace.diagnostics).unwrap_or_default())));
+                request_label(trace),esc_html(&serde_json::to_string_pretty(&trace.diagnostics).unwrap_or_default())));
         }
     }
 
@@ -185,8 +186,8 @@ pub fn render_standalone_html_report(r: &AuditReport) -> String {
 
     let mut diffs_html = String::new();
     for p in &sorted_probes {
-        let is_low = p.calibrated_similarity < 80.0 || !p.anomaly_tags.is_empty();
-        let score_color = if p.calibrated_similarity >= 90.0 {
+        let is_low = !score_available(p) || p.calibrated_similarity < 80.0 || !p.anomaly_tags.is_empty();
+        let score_color = if !score_available(p) {"#94a3b8"} else if p.calibrated_similarity >= 90.0 {
             "#34d399"
         } else if p.calibrated_similarity >= 75.0 {
             "#fbbf24"
@@ -197,9 +198,10 @@ pub fn render_standalone_html_report(r: &AuditReport) -> String {
             .anomaly_tags
             .iter()
             .map(|t| {
+                let (background,color)=if t=="REQUEST_ERROR" {("rgba(239,68,68,0.18)","#fca5a5")} else {("rgba(245,158,11,0.12)","#fcd34d")};
                 format!(
-                    r#"<span style="background:rgba(239,68,68,0.18);color:#fca5a5;padding:2px 8px;border-radius:999px;font-size:11px;margin-right:6px;">{}</span>"#,
-                    esc_html(t)
+                    r#"<span style="background:{background};color:{color};padding:2px 8px;border-radius:999px;font-size:11px;margin-right:6px;">{}</span>"#,
+                    esc_html(if t=="TIE_BREAKER_DIVERGED" {"选择偏好不同"} else {t})
                 )
             })
             .collect();
@@ -254,10 +256,10 @@ pub fn render_standalone_html_report(r: &AuditReport) -> String {
                         <strong style="margin-left:6px;">{}</strong>
                         <span style="margin-left:8px;">{}</span>
                     </div>
-                    <div style="font-weight:800;color:{};white-space:nowrap;">校准 {:.1}% · TTFT {:.0}ms</div>
+                    <div style="font-weight:800;color:{};white-space:nowrap;">校准相似度 {} · TTFT {:.0}ms</div>
                 </summary>
                 <div style="margin-top:12px;padding-top:12px;border-top:1px solid #334155;font-size:13px;">
-                    <div style="color:#cbd5e1;margin-bottom:8px;"><strong>取证说明：</strong>{}</div>
+                    <div style="color:#cbd5e1;margin-bottom:8px;"><strong>答案对比：</strong>{}<br/><strong>比较依据：</strong>{}</div>
                     <div style="background:#0f172a;padding:8px 10px;border-radius:6px;color:#94a3b8;font-size:12px;margin-bottom:10px;white-space:pre-wrap;"><strong>Prompt 摘要：</strong>{}</div>
                     <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
                         <div style="background:#0b1120;border:1px solid #1e293b;border-radius:8px;padding:10px;">
@@ -273,12 +275,13 @@ pub fn render_standalone_html_report(r: &AuditReport) -> String {
             </details>"#,
             if is_low { "1" } else { "0" },
             esc_html(&p.probe_id),
-            esc_html(&p.title),
+            esc_html(&display_title(p)),
             tags_html,
             score_color,
-            p.calibrated_similarity,
+            score_label(p),
             p.suspect_trace.timing.ttft_ms,
-            esc_html(&p.forensic_note),
+            comparison_label(p),
+            esc_html(&display_note(p)),
             esc_html(&p.full_prompt.chars().take(420).collect::<String>()),
             p.official_trace.timing.ttft_ms,
             p.official_trace.usage.input_tokens,
@@ -381,10 +384,10 @@ pub fn render_standalone_html_report(r: &AuditReport) -> String {
 
   <div class="card">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
-      <h3 style="margin:0;font-size:15px;">逐探针双栏实锤对比 ({probe_total} 条)</h3>
+      <h3 style="margin:0;font-size:15px;">逐探针回答对比与请求诊断 ({probe_total} 条)</h3>
       <div>
         <button class="flt active" onclick="filterCards('all', this)">全部探针</button>
-        <button class="flt" onclick="filterCards('low', this)">仅看异常/低分项</button>
+        <button class="flt" onclick="filterCards('low', this)">仅看差异/待核查项</button>
       </div>
     </div>
     {diffs_html}
@@ -429,7 +432,7 @@ function filterCards(mode, btn) {{
 }
 
 fn trace_diagnostics_html(trace:&crate::models::CanonicalTrace)->String {
-    format!("<details><summary>采样参数与重试诊断</summary><pre style=\"white-space:pre-wrap;overflow-wrap:anywhere\">{}</pre></details>",
+    format!("<details><summary>请求执行：{}</summary><p>接口请求完成不代表回答一致，请查看答案对比。</p><pre style=\"white-space:pre-wrap;overflow-wrap:anywhere\">{}</pre></details>",request_label(trace),
         esc_html(&serde_json::to_string_pretty(&trace.diagnostics).unwrap_or_default()))
 }
 
@@ -521,7 +524,7 @@ fn build_scatter_svg(r: &AuditReport) -> String {
                 <title>[{}] {} — 相似度 {:.1}%, TTFT {:.0}ms</title>
             </circle>"##,
             esc_html(&p.probe_id),
-            esc_html(&p.title),
+            esc_html(&display_title(p)),
             p.calibrated_similarity,
             p.suspect_trace.timing.ttft_ms
         ));
