@@ -2,6 +2,7 @@ pub mod anthropic;
 pub mod gemini;
 pub mod openai_chat;
 pub mod openai_responses;
+pub mod sse;
 
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -141,6 +142,13 @@ pub async fn execute_probe_with_retry(
             Ok(mut trace) => {
                 trace.timing.retry_count = attempt;
                 postprocess_trace(&mut trace, probe);
+                if !trace.is_usable() {
+                    trace.error = Some("响应缺少有效正文或完整工具调用".into());
+                } else if trace.finish_reason.is_none() {
+                    trace.error = Some("响应未包含正常结束标记".into());
+                } else if matches!(trace.finish_reason.as_deref(), Some("length" | "max_tokens" | "MAX_TOKENS" | "incomplete" | "SAFETY" | "RECITATION")) {
+                    trace.error = Some("输出被截断或拦截，不能作为有效验真样本".into());
+                }
                 return trace;
             }
             Err(err) => {

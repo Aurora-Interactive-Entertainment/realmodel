@@ -277,6 +277,14 @@ pub struct CanonicalTrace {
     pub error: Option<String>,
 }
 
+impl CanonicalTrace {
+    /// 思考片段、空正文和错误响应都不能单独作为完成任务的证据。
+    pub fn is_usable(&self) -> bool {
+        self.error.is_none() && (!self.text.trim().is_empty() || self.tool_calls.iter().any(|call|
+            !call.name.trim().is_empty() && call.arguments_json.as_ref().is_some_and(|v| v.is_object())))
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DimensionSelfBaseline {
     pub dimension: ProbeDimension,
@@ -320,6 +328,7 @@ pub struct PortableBaselineBundle {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VerdictLevel {
+    Inconclusive,
     Authentic,
     QuantizedOrModified,
     DilutedPool,
@@ -329,10 +338,11 @@ pub enum VerdictLevel {
 impl VerdictLevel {
     pub fn badge_text(&self) -> &'static str {
         match self {
-            VerdictLevel::Authentic => "同源满血 (Authentic)",
-            VerdictLevel::QuantizedOrModified => "同源有损 · 疑似量化或套壳",
-            VerdictLevel::DilutedPool => "号池掺水 · 混合渠道负载均衡",
-            VerdictLevel::SpoofedOrReplaced => "非官方原版 · 疑似模型替换/重度伪装",
+            VerdictLevel::Inconclusive => "证据不足 · 无法判断",
+            VerdictLevel::Authentic => "行为高度一致",
+            VerdictLevel::QuantizedOrModified => "存在一致性差异",
+            VerdictLevel::DilutedPool => "疑似混合渠道",
+            VerdictLevel::SpoofedOrReplaced => "行为显著不一致",
         }
     }
 }

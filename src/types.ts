@@ -17,6 +17,7 @@ export type ProbeDimension =
 export type BaselineReuseStrategy = "snapshot_lock" | "pool_sample";
 
 export type VerdictLevel =
+  | "inconclusive"
   | "authentic"
   | "quantized_or_modified"
   | "diluted_pool"

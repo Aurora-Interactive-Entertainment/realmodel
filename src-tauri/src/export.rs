@@ -120,6 +120,7 @@ pub fn render_markdown_report(r: &AuditReport) -> String {
 
 pub fn render_standalone_html_report(r: &AuditReport) -> String {
     let accent = match r.verdict {
+        VerdictLevel::Inconclusive => "#94a3b8",
         VerdictLevel::Authentic => "#10b981",
         VerdictLevel::QuantizedOrModified => "#f59e0b",
         VerdictLevel::DilutedPool => "#f97316",

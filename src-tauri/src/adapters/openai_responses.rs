@@ -3,6 +3,7 @@ use std::time::Instant;
 
 use futures_util::StreamExt;
 use serde_json::{json, Value};
+use super::sse::SseDecoder;
 
 use crate::adapters::{compute_stream_timing, is_retryable_status, AdapterCallError};
 use crate::models::{
@@ -97,26 +98,21 @@ async fn run_responses_inner(
     let resp = req.send().await.map_err(|e| AdapterCallError {
         status: None,
         retryable: e.is_timeout() || e.is_connect(),
-        message: format!("网络请求异常: {}", e),
+        message: format!("网络请求异常: {}", e.without_url()),
     })?;
 
     let status = resp.status();
     if !status.is_success() {
         let code = status.as_u16();
-        let err_body = resp.text().await.unwrap_or_default();
         return Err(AdapterCallError {
             status: Some(code),
             retryable: is_retryable_status(code),
-            message: format!(
-                "HTTP {}: {}",
-                code,
-                err_body.chars().take(240).collect::<String>()
-            ),
+            message: format!("HTTP {}：上游请求失败，请检查鉴权、模型及请求参数", code),
         });
     }
 
     let mut stream = resp.bytes_stream();
-    let mut buffer = String::new();
+    let mut decoder = SseDecoder::default();
     let mut ttft_ms = 0.0;
     let mut chunk_times: Vec<f64> = Vec::new();
     let mut text_out = String::new();
@@ -130,24 +126,10 @@ async fn run_responses_inner(
         let bytes = chunk_res.map_err(|e| AdapterCallError {
             status: None,
             retryable: true,
-            message: format!("读取流中断: {}", e),
+            message: format!("读取流中断: {}", e.without_url()),
         })?;
         let now_ms = started.elapsed().as_secs_f64() * 1000.0;
-        buffer.push_str(&String::from_utf8_lossy(&bytes));
-
-        while let Some(pos) = buffer.find('\n') {
-            let line = buffer[..pos].trim().to_string();
-            buffer.drain(..=pos);
-            if !line.starts_with("data:") {
-                continue;
-            }
-            let payload = line["data:".len()..].trim();
-            if payload == "[DONE]" || payload.is_empty() {
-                continue;
-            }
-            let Ok(val) = serde_json::from_str::<Value>(payload) else {
-                continue;
-            };
+        for val in decoder.push(&bytes)? {
 
             let ev_type = val.get("type").and_then(|t| t.as_str()).unwrap_or("");
             match ev_type {
@@ -234,6 +216,7 @@ async fn run_responses_inner(
         }
     }
 
+    decoder.finish()?;
     let total_ms = started.elapsed().as_secs_f64() * 1000.0;
     let chars = text_out.chars().count() + thinking_out.chars().count();
     let timing = compute_stream_timing(ttft_ms, total_ms, &chunk_times, chars);

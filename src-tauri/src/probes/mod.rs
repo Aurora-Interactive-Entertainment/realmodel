@@ -315,8 +315,7 @@ pub fn generate_probe_suite(
             - R1 = A * B + C\n\
             - R2 = (R1 * 3) mod 97\n\
             - R3 = R2 * A - B\n\
-            Report intermediate values R1, R2 and conclude on the last line with `{}`.",
-            final_tok
+            Report intermediate values R1, R2 and conclude on the last line with `FINAL=<R3>`.",
         );
         probes.push(CanonicalProbeRequest {
             probe_id: format!("S2-D4-THINK-{:02}", i + 1),
@@ -355,13 +354,13 @@ pub fn generate_probe_suite(
                 match kind {
                     0 => {
                         x = x + y - k;
-                        y = (y * 2 + z) % 53;
+                        y = (y * 2 + z).rem_euclid(53);
                         ops_desc.push(format!(
                             "Step {step}: X := X + Y - {k}; then Y := (2*Y + Z) mod 53"
                         ));
                     }
                     1 => {
-                        let tmp = z + (x % 7) * k;
+                        let tmp = z + x.rem_euclid(7) * k;
                         z = y - k;
                         y = tmp;
                         ops_desc.push(format!(
@@ -469,6 +468,7 @@ pub fn generate_probe_suite(
                         ("region".to_string(), region_code),
                         ("severity".to_string(), "elevated".to_string()),
                         ("latency_threshold_ms".to_string(), threshold_ms.to_string()),
+                        ("dry_run".to_string(), "true".to_string()),
                     ],
                 },
             });

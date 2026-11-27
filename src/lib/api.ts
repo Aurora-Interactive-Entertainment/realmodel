@@ -119,9 +119,17 @@ export const TIER_META: Record<
 
 export function getVerdictStyle(verdict: VerdictLevel) {
   switch (verdict) {
+    case "inconclusive":
+      return {
+        label: "证据不足 · 无法判断",
+        textClass: "text-slate-300",
+        bgClass: "bg-slate-500/15 border-slate-500/40 text-slate-300",
+        borderTop: "border-t-slate-500",
+        hex: "#94a3b8",
+      };
     case "authentic":
       return {
-        label: "同源满血 · 官方一致",
+        label: "行为高度一致",
         textClass: "text-emerald-400",
         bgClass: "bg-emerald-500/15 border-emerald-500/40 text-emerald-300",
         borderTop: "border-t-emerald-500",
@@ -129,7 +137,7 @@ export function getVerdictStyle(verdict: VerdictLevel) {
       };
     case "quantized_or_modified":
       return {
-        label: "同源有损 · 疑似量化或套壳",
+        label: "存在一致性差异",
         textClass: "text-amber-400",
         bgClass: "bg-amber-500/15 border-amber-500/40 text-amber-300",
         borderTop: "border-t-amber-500",
@@ -137,7 +145,7 @@ export function getVerdictStyle(verdict: VerdictLevel) {
       };
     case "diluted_pool":
       return {
-        label: "号池掺水 · 混合渠道负载",
+        label: "疑似混合渠道",
         textClass: "text-orange-400",
         bgClass: "bg-orange-500/15 border-orange-500/40 text-orange-300",
         borderTop: "border-t-orange-500",
@@ -145,7 +153,7 @@ export function getVerdictStyle(verdict: VerdictLevel) {
       };
     case "spoofed_or_replaced":
       return {
-        label: "非官方原版 · 疑似模型替换",
+        label: "行为显著不一致",
         textClass: "text-rose-400",
         bgClass: "bg-rose-500/15 border-rose-500/40 text-rose-300",
         borderTop: "border-t-rose-500",

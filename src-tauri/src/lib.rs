@@ -9,6 +9,10 @@ pub mod storage;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod regression_tests;
+#[cfg(test)]
+mod test_support;
 
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;

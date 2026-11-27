@@ -1,15 +1,14 @@
 pub mod gmm;
+mod statistics;
+pub use statistics::{compute_logprobs_jsd_and_overlap, compute_self_baselines, compute_tokenizer_regression, stylometric_similarity, verify_logprobs_authenticity};
+use statistics::{aggregate_scores, confidence_interval, token_jaccard};
 
-use std::collections::{HashMap, HashSet};
-
-use rand::{Rng, SeedableRng};
-use rand_chacha::ChaCha8Rng;
+use std::collections::HashMap;
 
 use crate::models::{
     AuditReport, AuditTier, BaselineProbeRecord, CanonicalProbeRequest, CanonicalTrace,
-    DimensionScore, DimensionSelfBaseline, OfficialBaselineSummary, ProbeComparisonItem,
-    ProbeDimension, ProbeRubric, ProtocolType, RedLineAlert, TokenLogprobStep,
-    TokenizerRegressionStats, VerdictLevel,
+    OfficialBaselineSummary, ProbeComparisonItem,
+    ProbeDimension, ProbeRubric, ProtocolType, RedLineAlert, VerdictLevel,
 };
 
 #[derive(Debug, Clone)]
@@ -29,13 +28,14 @@ pub fn compare_trace_pair(
     official: &CanonicalTrace,
     suspect: &CanonicalTrace,
 ) -> PairScoreDetail {
-    if let Some(err) = &suspect.error {
+    if !official.is_usable() || !suspect.is_usable() {
         return PairScoreDetail {
             raw_similarity: 0.0,
             js_divergence: None,
             logprobs_fabricated: false,
             anomaly_tags: vec!["REQUEST_ERROR".to_string()],
-            forensic_note: format!("待测端请求失败：{}", err),
+            forensic_note: format!("无有效对照证据：{}", suspect.error.as_deref()
+                .or(official.error.as_deref()).unwrap_or("响应没有有效正文或工具调用")),
             middle_context_dropped: false,
         };
     }
@@ -70,7 +70,7 @@ pub fn compare_trace_pair(
             let choice_match = match (off_pick, sus_pick) {
                 (Some(a), Some(b)) if a == b => 1.0,
                 (Some(_), Some(_)) => 0.35,
-                (None, None) => 1.0,
+                (None, None) => 0.0,
                 _ => 0.20,
             };
             let style_sim = stylometric_similarity(&official.text, &suspect.text);
@@ -358,7 +358,7 @@ pub fn compare_trace_pair(
 
             let exact_alignment = match (off_pass, sus_pass) {
                 (true, true) => 1.0,
-                (false, false) => token_jaccard(&official.text, &suspect.text).max(0.85),
+                (false, false) => token_jaccard(&official.text, &suspect.text),
                 (true, false) => {
                     anomaly_tags.push("CAPABILITY_CLIFF_DROP".to_string());
                     0.10
@@ -427,10 +427,30 @@ pub fn compare_trace_pair(
             };
             let mut key_hits = 0usize;
             let mut val_hits = 0usize;
+            let schema = probe.tools.iter().find(|t| t.name == *expected_tool_name)
+                .map(|t| &t.parameters_schema);
+            let mut schema_valid = true;
             if let Some(obj) = st.arguments_json.as_ref().and_then(|v| v.as_object()) {
                 for rk in required_keys {
                     if obj.contains_key(rk) {
                         key_hits += 1;
+                    } else {
+                        schema_valid = false;
+                    }
+                }
+                if let Some(properties) = schema.and_then(|s| s.get("properties")).and_then(|v| v.as_object()) {
+                    for (key, rule) in properties {
+                        if let Some(value) = obj.get(key) {
+                            let valid_type = match rule.get("type").and_then(|v| v.as_str()) {
+                                Some("string") => value.is_string(),
+                                Some("integer") => value.is_i64() || value.is_u64(),
+                                Some("boolean") => value.is_boolean(),
+                                _ => false,
+                            };
+                            let valid_enum = rule.get("enum").and_then(|v| v.as_array())
+                                .is_none_or(|choices| choices.contains(value));
+                            schema_valid &= valid_type && valid_enum;
+                        }
                     }
                 }
                 for (ek, ev) in expected_key_values {
@@ -445,12 +465,17 @@ pub fn compare_trace_pair(
                     }
                 }
             } else {
+                schema_valid = false;
                 anomaly_tags.push("INVALID_TOOL_JSON".to_string());
             }
 
             let key_score = key_hits as f64 / (required_keys.len().max(1) as f64);
             let val_score = val_hits as f64 / (expected_key_values.len().max(1) as f64);
-            let sim = (0.30 * name_score + 0.30 * key_score + 0.40 * val_score).clamp(0.0, 1.0);
+            let mut sim = (0.30 * name_score + 0.30 * key_score + 0.40 * val_score).clamp(0.0, 1.0);
+            if !schema_valid || val_hits != expected_key_values.len() {
+                sim = sim.min(0.70);
+                anomaly_tags.push("TOOL_SCHEMA_INVALID".to_string());
+            }
             if sim < 0.75 {
                 anomaly_tags.push("TOOL_SCHEMA_DRIFT".to_string());
             }
@@ -556,353 +581,6 @@ pub fn compare_trace_pair(
     }
 }
 
-/// Extracts a 14-dimensional surface/stylometric feature vector + character 3-gram Jaccard.
-pub fn stylometric_similarity(a: &str, b: &str) -> f64 {
-    let a_trim = a.trim();
-    let b_trim = b.trim();
-    if a_trim.is_empty() && b_trim.is_empty() {
-        return 1.0;
-    }
-    if a_trim.is_empty() || b_trim.is_empty() {
-        return 0.0;
-    }
-
-    let va = extract_style_vector(a_trim);
-    let vb = extract_style_vector(b_trim);
-    let cos = cosine_sim(&va, &vb);
-    let tri = char_trigram_jaccard(a_trim, b_trim);
-
-    // Map cosine gently and blend with surface trigram overlap
-    (0.68 * cos + 0.32 * tri.sqrt()).clamp(0.0, 1.0)
-}
-
-fn extract_style_vector(s: &str) -> [f64; 14] {
-    let total_chars = s.chars().count().max(1) as f64;
-    let lines: Vec<&str> = s.lines().collect();
-    let line_count = lines.len().max(1) as f64;
-
-    let bullet_lines = lines
-        .iter()
-        .filter(|l| {
-            let t = l.trim_start();
-            t.starts_with("- ") || t.starts_with("* ") || t.starts_with("• ")
-        })
-        .count() as f64;
-    let numbered_lines = lines
-        .iter()
-        .filter(|l| {
-            let t = l.trim_start();
-            t.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)
-                && (t.contains(". ") || t.contains(") ") || t.contains("、"))
-        })
-        .count() as f64;
-    let header_lines = lines
-        .iter()
-        .filter(|l| l.trim_start().starts_with('#'))
-        .count() as f64;
-
-    let bold_marks = s.matches("**").count() as f64;
-    let code_ticks = s.matches('`').count() as f64;
-    let colons = s.chars().filter(|&c| c == ':' || c == '：').count() as f64;
-    let semicolons = s.chars().filter(|&c| c == ';' || c == '；').count() as f64;
-    let commas = s.chars().filter(|&c| c == ',' || c == '，' || c == '、').count() as f64;
-    let periods = s.chars().filter(|&c| c == '.' || c == '。').count() as f64;
-    let parens = s
-        .chars()
-        .filter(|&c| matches!(c, '(' | ')' | '（' | '）'))
-        .count() as f64;
-    let cjk_chars = s
-        .chars()
-        .filter(|&c| ('\u{4e00}'..='\u{9fff}').contains(&c))
-        .count() as f64;
-    let digits = s.chars().filter(|c| c.is_ascii_digit()).count() as f64;
-
-    [
-        (total_chars.ln() / 7.0).clamp(0.0, 1.5),
-        (line_count / 12.0).clamp(0.0, 1.5),
-        bullet_lines / line_count,
-        numbered_lines / line_count,
-        header_lines / line_count,
-        (bold_marks * 10.0 / total_chars).clamp(0.0, 1.5),
-        (code_ticks * 10.0 / total_chars).clamp(0.0, 1.5),
-        (colons * 20.0 / total_chars).clamp(0.0, 1.5),
-        (semicolons * 30.0 / total_chars).clamp(0.0, 1.5),
-        (commas * 12.0 / total_chars).clamp(0.0, 1.5),
-        (periods * 15.0 / total_chars).clamp(0.0, 1.5),
-        (parens * 20.0 / total_chars).clamp(0.0, 1.5),
-        cjk_chars / total_chars,
-        (digits * 15.0 / total_chars).clamp(0.0, 1.5),
-    ]
-}
-
-fn cosine_sim(a: &[f64], b: &[f64]) -> f64 {
-    let mut dot = 0.0;
-    let mut na = 0.0;
-    let mut nb = 0.0;
-    for (x, y) in a.iter().zip(b.iter()) {
-        dot += x * y;
-        na += x * x;
-        nb += y * y;
-    }
-    if na <= 1e-12 || nb <= 1e-12 {
-        return 0.0;
-    }
-    (dot / (na.sqrt() * nb.sqrt())).clamp(0.0, 1.0)
-}
-
-fn char_trigram_jaccard(a: &str, b: &str) -> f64 {
-    let ca: Vec<char> = a.chars().filter(|c| !c.is_whitespace()).collect();
-    let cb: Vec<char> = b.chars().filter(|c| !c.is_whitespace()).collect();
-    if ca.len() < 3 || cb.len() < 3 {
-        return if ca == cb { 1.0 } else { 0.2 };
-    }
-    let set_a: HashSet<(char, char, char)> = ca.windows(3).map(|w| (w[0], w[1], w[2])).collect();
-    let set_b: HashSet<(char, char, char)> = cb.windows(3).map(|w| (w[0], w[1], w[2])).collect();
-    let inter = set_a.intersection(&set_b).count() as f64;
-    let union = set_a.union(&set_b).count().max(1) as f64;
-    inter / union
-}
-
-fn token_jaccard(a: &str, b: &str) -> f64 {
-    let sa: HashSet<&str> = a.split_whitespace().collect();
-    let sb: HashSet<&str> = b.split_whitespace().collect();
-    if sa.is_empty() && sb.is_empty() {
-        return 1.0;
-    }
-    let inter = sa.intersection(&sb).count() as f64;
-    let union = sa.union(&sb).count().max(1) as f64;
-    inter / union
-}
-
-/// Validates that returned logprobs satisfy probability axioms and aren't fabricated dummy values.
-pub fn verify_logprobs_authenticity(steps: &[TokenLogprobStep]) -> bool {
-    if steps.is_empty() {
-        return true;
-    }
-    let mut chosen_lps = Vec::new();
-    for step in steps {
-        if !step.logprob.is_finite() || step.logprob > 0.005 {
-            return false;
-        }
-        chosen_lps.push(step.logprob);
-        if !step.top_candidates.is_empty() {
-            let mut prob_sum = 0.0;
-            let mut max_lp = f64::NEG_INFINITY;
-            for c in &step.top_candidates {
-                if !c.logprob.is_finite() || c.logprob > 0.005 {
-                    return false;
-                }
-                prob_sum += c.logprob.exp();
-                if c.logprob > max_lp {
-                    max_lp = c.logprob;
-                }
-            }
-            if prob_sum > 1.04 {
-                return false;
-            }
-            if step.logprob > max_lp + 0.02 {
-                return false;
-            }
-        }
-    }
-
-    // Degenerate constant logprob fabrication check (e.g. relay returning -0.01 on every single token)
-    if chosen_lps.len() >= 10 {
-        let first = chosen_lps[0];
-        let all_identical = chosen_lps.iter().all(|&v| (v - first).abs() < 1e-9);
-        if all_identical && first != 0.0 {
-            return false;
-        }
-        // Also if >= 12 tokens have literally 0.0000000 logprob on an open branching prompt
-        let all_zero = chosen_lps.iter().all(|&v| v.abs() < 1e-12);
-        if all_zero && chosen_lps.len() >= 12 {
-            return false;
-        }
-    }
-
-    true
-}
-
-/// Computes normalized Jensen-Shannon Divergence in [0, 1] and Top-K candidate Jaccard overlap.
-pub fn compute_logprobs_jsd_and_overlap(
-    off_steps: &[TokenLogprobStep],
-    sus_steps: &[TokenLogprobStep],
-) -> (f64, f64) {
-    let min_len = off_steps.len().min(sus_steps.len()).min(24);
-    if min_len == 0 {
-        return (1.0, 0.0);
-    }
-
-    let mut jsd_sum = 0.0;
-    let mut overlap_sum = 0.0;
-    let mut valid_steps = 0usize;
-
-    for idx in 0..min_len {
-        let o = &off_steps[idx];
-        let s = &sus_steps[idx];
-
-        let mut map_o: HashMap<&str, f64> = HashMap::new();
-        let mut map_s: HashMap<&str, f64> = HashMap::new();
-
-        if o.top_candidates.is_empty() {
-            map_o.insert(o.token.as_str(), o.logprob.exp().clamp(1e-6, 1.0));
-        } else {
-            for c in &o.top_candidates {
-                map_o.insert(c.token.as_str(), c.logprob.exp().clamp(1e-9, 1.0));
-            }
-        }
-
-        if s.top_candidates.is_empty() {
-            map_s.insert(s.token.as_str(), s.logprob.exp().clamp(1e-6, 1.0));
-        } else {
-            for c in &s.top_candidates {
-                map_s.insert(c.token.as_str(), c.logprob.exp().clamp(1e-9, 1.0));
-            }
-        }
-
-        let keys_o: HashSet<&str> = map_o.keys().copied().collect();
-        let keys_s: HashSet<&str> = map_s.keys().copied().collect();
-        let union_keys: Vec<&str> = keys_o.union(&keys_s).copied().collect();
-        if union_keys.is_empty() {
-            continue;
-        }
-        overlap_sum += keys_o.intersection(&keys_s).count() as f64 / union_keys.len() as f64;
-
-        // Add residual tail mass bucket "__OTHER__" and normalize to proper probability simplex
-        let sum_o: f64 = map_o.values().sum::<f64>();
-        let sum_s: f64 = map_s.values().sum::<f64>();
-        let rem_o = (1.0 - sum_o).max(1e-6);
-        let rem_s = (1.0 - sum_s).max(1e-6);
-        let norm_o = sum_o + rem_o;
-        let norm_s = sum_s + rem_s;
-
-        let mut kl_om = 0.0;
-        let mut kl_sm = 0.0;
-        for k in &union_keys {
-            let po = map_o.get(k).copied().unwrap_or(1e-7) / norm_o;
-            let ps = map_s.get(k).copied().unwrap_or(1e-7) / norm_s;
-            let m = 0.5 * (po + ps);
-            kl_om += po * (po / m).ln();
-            kl_sm += ps * (ps / m).ln();
-        }
-        let po_rem = rem_o / norm_o;
-        let ps_rem = rem_s / norm_s;
-        let m_rem = 0.5 * (po_rem + ps_rem);
-        kl_om += po_rem * (po_rem / m_rem).ln();
-        kl_sm += ps_rem * (ps_rem / m_rem).ln();
-
-        let jsd = 0.5 * (kl_om + kl_sm);
-        let jsd_norm = (jsd / std::f64::consts::LN_2).clamp(0.0, 1.0);
-        jsd_sum += jsd_norm;
-        valid_steps += 1;
-
-        // Once the generated tokens diverge, subsequent conditional distributions naturally drift;
-        // stop prefix-aligned JSD after first hard token mismatch beyond step 3
-        if o.token.trim() != s.token.trim() && idx >= 2 {
-            break;
-        }
-    }
-
-    if valid_steps == 0 {
-        return (1.0, 0.0);
-    }
-    (
-        jsd_sum / valid_steps as f64,
-        overlap_sum / valid_steps as f64,
-    )
-}
-
-/// Computes OLS Linear Regression y = beta * x + alpha on (official_input_tokens, suspect_input_tokens).
-/// Separates Tokenizer Mismatch (beta != 1.0) from Hidden System Prompt Injection (alpha >> 0, beta ~= 1.0).
-pub fn compute_tokenizer_regression(
-    pairs: &[(u32, u32)],
-) -> Option<TokenizerRegressionStats> {
-    if pairs.len() < 4 {
-        return None;
-    }
-    let n = pairs.len() as f64;
-    let mean_x = pairs.iter().map(|(x, _)| *x as f64).sum::<f64>() / n;
-    let mean_y = pairs.iter().map(|(_, y)| *y as f64).sum::<f64>() / n;
-
-    let mut sxx = 0.0;
-    let mut sxy = 0.0;
-    let mut syy = 0.0;
-    for &(x, y) in pairs {
-        let dx = x as f64 - mean_x;
-        let dy = y as f64 - mean_y;
-        sxx += dx * dx;
-        sxy += dx * dy;
-        syy += dy * dy;
-    }
-
-    if sxx < 25.0 {
-        return None;
-    }
-
-    let slope_beta = sxy / sxx;
-    let intercept_alpha = mean_y - slope_beta * mean_x;
-    let r_squared = if syy > 1e-6 {
-        ((sxy * sxy) / (sxx * syy)).clamp(0.0, 1.0)
-    } else {
-        1.0
-    };
-
-    let tokenizer_consistent = (slope_beta - 1.0).abs() <= 0.085;
-    let estimated_hidden_prompt_tokens = if tokenizer_consistent && intercept_alpha > 0.0 {
-        intercept_alpha
-    } else {
-        0.0
-    };
-
-    Some(TokenizerRegressionStats {
-        sample_pairs: pairs.len(),
-        slope_beta,
-        intercept_alpha,
-        r_squared,
-        estimated_hidden_prompt_tokens,
-        tokenizer_consistent,
-    })
-}
-
-pub fn compute_self_baselines(records: &[BaselineProbeRecord]) -> Vec<DimensionSelfBaseline> {
-    let mut out = Vec::new();
-    for dim in ProbeDimension::all() {
-        let vals: Vec<f64> = records
-            .iter()
-            .filter(|r| r.probe.dimension == dim)
-            .filter_map(|r| r.self_similarity)
-            .collect();
-
-        if vals.is_empty() {
-            // Sensible conservative default self-consistency ceiling when no double-run anchor exists
-            let default_self = match dim {
-                ProbeDimension::LexicalStyle => 0.89,
-                ProbeDimension::LogprobsDist => 0.94,
-                ProbeDimension::TokenizerWrapper => 0.96,
-                ProbeDimension::ThinkingChain => 0.90,
-                ProbeDimension::CapabilityTool => 0.95,
-                ProbeDimension::LongContextVision => 0.96,
-            };
-            out.push(DimensionSelfBaseline {
-                dimension: dim,
-                mean_self_sim: default_self,
-                std_self_sim: 0.03,
-                sample_count: 0,
-            });
-        } else {
-            let mean = (vals.iter().sum::<f64>() / vals.len() as f64).clamp(0.74, 1.0);
-            let var = vals.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / vals.len() as f64;
-            out.push(DimensionSelfBaseline {
-                dimension: dim,
-                mean_self_sim: mean,
-                std_self_sim: var.sqrt(),
-                sample_count: vals.len(),
-            });
-        }
-    }
-    out
-}
-
 #[allow(clippy::too_many_arguments)]
 pub fn build_full_audit_report(
     report_id: String,
@@ -923,11 +601,10 @@ pub fn build_full_audit_report(
     let self_map: HashMap<ProbeDimension, f64> = baseline
         .self_baselines
         .iter()
-        .map(|b| (b.dimension, b.mean_self_sim.clamp(0.74, 1.0)))
+        .map(|b| (b.dimension, b.mean_self_sim.clamp(0.0, 1.0)))
         .collect();
 
     let mut probe_items: Vec<ProbeComparisonItem> = Vec::new();
-    let mut usage_pairs: Vec<(u32, u32)> = Vec::new();
     let mut any_fake_logprobs = false;
     let mut any_middle_ctx_dropped = false;
     let mut off_native_thinking_count = 0usize;
@@ -970,20 +647,11 @@ pub fn build_full_audit_report(
             }
         }
 
-        if let (Some(oi), Some(si)) = (
-            rec.official_primary.usage.input_tokens,
-            sus.usage.input_tokens,
-        ) {
-            if oi > 0 && si > 0 {
-                usage_pairs.push((oi, si));
-            }
-        }
-
         let self_ceil = self_map
             .get(&rec.probe.dimension)
             .copied()
-            .unwrap_or(0.92);
-        let cal_01 = (detail.raw_similarity / self_ceil).clamp(0.0, 1.0);
+            .unwrap_or(0.0);
+        let cal_01 = if self_ceil > 0.0 { (detail.raw_similarity / self_ceil).clamp(0.0, 1.0) } else { 0.0 };
 
         let preview: String = rec.probe.user_prompt.chars().take(96).collect();
         probe_items.push(ProbeComparisonItem {
@@ -1007,130 +675,9 @@ pub fn build_full_audit_report(
     // Channel Dilution ("号池掺水") GMM Bimodal Clustering
     let dilution = gmm::analyze_channel_dilution(&mut probe_items);
 
-    // Tokenizer & Wrapper OLS Regression
-    let tokenizer_regression = compute_tokenizer_regression(&usage_pairs);
-
-    // Determine active dimensions & aggregate dimension scores
-    let both_have_logprobs = probe_items
-        .iter()
-        .any(|it| it.dimension == ProbeDimension::LogprobsDist && it.js_divergence.is_some());
-
-    let mut dim_scores_temp: Vec<(ProbeDimension, bool, f64, f64, f64, usize, String)> = Vec::new();
-    for dim in ProbeDimension::all() {
-        let items_d: Vec<&ProbeComparisonItem> =
-            probe_items.iter().filter(|it| it.dimension == dim).collect();
-
-        if items_d.is_empty() {
-            dim_scores_temp.push((
-                dim,
-                false,
-                0.0,
-                self_map.get(&dim).copied().unwrap_or(0.92) * 100.0,
-                0.0,
-                0,
-                "当前测试档位未启用该维度探针（或因前序实锤熔断跳过）".to_string(),
-            ));
-            continue;
-        }
-
-        if dim == ProbeDimension::LogprobsDist && !both_have_logprobs {
-            // Still show reference lexical continuation score, but weight Logprobs dimension lightly
-            let raw_avg =
-                items_d.iter().map(|i| i.raw_similarity).sum::<f64>() / items_d.len() as f64;
-            let cal_avg =
-                items_d.iter().map(|i| i.calibrated_similarity).sum::<f64>() / items_d.len() as f64;
-            dim_scores_temp.push((
-                dim,
-                false,
-                raw_avg,
-                self_map.get(&dim).copied().unwrap_or(0.94) * 100.0,
-                cal_avg,
-                items_d.len(),
-                "接口未开放原生 Logprobs（如 Claude/推理模型），不计入概率散度权重".to_string(),
-            ));
-            continue;
-        }
-
-        let raw_avg = items_d.iter().map(|i| i.raw_similarity).sum::<f64>() / items_d.len() as f64;
-        let self_base = self_map.get(&dim).copied().unwrap_or(0.92) * 100.0;
-        let cal_avg = (raw_avg / self_base * 100.0).clamp(0.0, 100.0);
-
-        let status_note = if cal_avg >= 93.0 {
-            "与官方自洽波动区间高度吻合".to_string()
-        } else if cal_avg >= 80.0 {
-            "存在轻度偏移（可能为量化精度损耗、跨协议转换或号池波动）".to_string()
-        } else {
-            "显著背离官方基准特征".to_string()
-        };
-
-        dim_scores_temp.push((
-            dim,
-            true,
-            raw_avg,
-            self_base,
-            cal_avg,
-            items_d.len(),
-            status_note,
-        ));
-    }
-
-    let active_weight_sum: f64 = dim_scores_temp
-        .iter()
-        .filter(|(_, active, ..)| *active)
-        .map(|(dim, ..)| dim.default_weight())
-        .sum::<f64>()
-        .max(1e-6);
-
-    let mut dimension_scores: Vec<DimensionScore> = Vec::new();
-    let mut calibrated_total = 0.0;
-    let mut raw_total = 0.0;
-
-    for (dim, active, raw_avg, self_base, mut cal_avg, cnt, mut note) in dim_scores_temp {
-        // Apply OLS tokenizer regression penalty directly into D3 if slope diverges!
-        if dim == ProbeDimension::TokenizerWrapper {
-            if let Some(reg) = &tokenizer_regression {
-                if !reg.tokenizer_consistent {
-                    let slope_err = (reg.slope_beta - 1.0).abs();
-                    let penalty_factor = (1.0 - slope_err * 2.5).clamp(0.15, 0.70);
-                    cal_avg *= penalty_factor;
-                    note = format!(
-                        "计费分词回归斜率 β={:.3} 显著偏离 1.000，底层分词器不匹配！",
-                        reg.slope_beta
-                    );
-                } else if reg.estimated_hidden_prompt_tokens >= 32.0 {
-                    cal_avg = (cal_avg - 12.0).max(0.0);
-                    note = format!(
-                        "分词斜率一致 (β={:.3})，但检出固定正截距 α=+{:.0} Tokens（疑似前置提示词注入）",
-                        reg.slope_beta, reg.intercept_alpha
-                    );
-                }
-            }
-        }
-
-        let w_norm = if active {
-            dim.default_weight() / active_weight_sum
-        } else {
-            0.0
-        };
-        calibrated_total += w_norm * cal_avg;
-        raw_total += w_norm * raw_avg;
-
-        dimension_scores.push(DimensionScore {
-            dimension: dim,
-            code: dim.code().to_string(),
-            title: dim.title().to_string(),
-            active,
-            weight_normalized: w_norm,
-            raw_similarity: raw_avg,
-            official_self_baseline: self_base,
-            calibrated_similarity: cal_avg,
-            probe_count: cnt,
-            status_note: note,
-        });
-    }
-
-    // Bootstrap 95% Confidence Interval (B = 1000 deterministic resamples)
-    let (ci_95_low, ci_95_high) = bootstrap_confidence_interval(&probe_items, calibrated_total);
+    let valid_items: Vec<_> = probe_items.iter().filter(|p| p.official_trace.is_usable() && p.suspect_trace.is_usable()).collect();
+    let (dimension_scores, calibrated_total, raw_total, tokenizer_regression) = aggregate_scores(&valid_items, &self_map);
+    let (ci_95_low, ci_95_high) = confidence_interval(&valid_items, records, &self_map);
 
     // Evaluate Hard-Veto Red Lines
     let mut red_lines: Vec<RedLineAlert> = Vec::new();
@@ -1241,11 +788,19 @@ pub fn build_full_audit_report(
     }
 
     // Final Four-Tier Verdict Classification
-    let (verdict, verdict_summary) = if hard_species_veto || calibrated_total < 75.0 {
+    // 样本不足时保留轨迹供排错，但不把可用性故障解释成模型身份。
+    const MIN_VALID_PROBES: usize = 8;
+    const MIN_VALID_RATIO: f64 = 0.8;
+    let valid_count = probe_items.iter().filter(|p| p.official_trace.is_usable() && p.suspect_trace.is_usable()).count();
+    let enough_evidence = valid_count >= MIN_VALID_PROBES
+        && valid_count as f64 / records.len().max(1) as f64 >= MIN_VALID_RATIO;
+    let (verdict, verdict_summary) = if !enough_evidence {
+        (VerdictLevel::Inconclusive, format!("有效对照样本仅 {}/{} 条，证据不足，无法判断模型一致性。请检查鉴权、网络、协议及基准质量后重试。", valid_count, records.len()))
+    } else if hard_species_veto || calibrated_total < 75.0 {
         (
             VerdictLevel::SpoofedOrReplaced,
             format!(
-                "经官方自洽基线校准，待测模型综合同源相似度仅为 {:.1}%（95% CI [{:.1}%, {:.1}%]）{}，多项底层指纹与官方原版存在物种级差异，判定为非官方原版模型（疑似低阶替换或逆向伪装）。",
+                "本次有效探针的校准行为相似度为 {:.1}%（95% CI [{:.1}%, {:.1}%]）{}，与参考基准显著不一致。该结果不能单独证明模型身份、量化精度或差异原因。",
                 calibrated_total,
                 ci_95_low,
                 ci_95_high,
@@ -1268,7 +823,7 @@ pub fn build_full_audit_report(
         (
             VerdictLevel::QuantizedOrModified,
             format!(
-                "综合校准相似度为 {:.1}%（95% CI [{:.1}%, {:.1}%]），底层分词与核心语言习惯指向同家族模型，但存在{}一致性损耗，判定为“同源有损”（疑似低比特量化缩水、推理模板差异或网关套壳限制）。",
+                "校准行为相似度为 {:.1}%（95% CI [{:.1}%, {:.1}%]），存在{}一致性差异。需要进一步排查协议、采样参数、模型版本和网关配置，不能据此确定量化精度。",
                 calibrated_total,
                 ci_95_low,
                 ci_95_high,
@@ -1279,7 +834,7 @@ pub fn build_full_audit_report(
         (
             VerdictLevel::Authentic,
             format!(
-                "综合校准同源相似度高达 {:.1}%（95% CI [{:.1}%, {:.1}%]），未触发任何红线否决且呈健康单峰分布，各项词法微习惯、推理能力与分词特征均落在官方原版模型固有波动区间内，判定为“同源满血”。",
+                "本次有效探针的校准行为相似度为 {:.1}%（95% CI [{:.1}%, {:.1}%]），未触发差异红线，与参考基准行为高度一致。这是限定探针范围的观测结果，不是模型身份或权重精度证明。",
                 calibrated_total, ci_95_low, ci_95_high
             ),
         )
@@ -1314,41 +869,4 @@ pub fn build_full_audit_report(
         dimension_scores,
         probe_items,
     }
-}
-
-fn bootstrap_confidence_interval(
-    items: &[ProbeComparisonItem],
-    point_estimate: f64,
-) -> (f64, f64) {
-    if items.len() < 3 {
-        return (
-            (point_estimate - 5.0).max(0.0),
-            (point_estimate + 5.0).min(100.0),
-        );
-    }
-    let mut rng = ChaCha8Rng::seed_from_u64(0x5245_414c_4d4f_444c);
-    let n = items.len();
-    let mut boot_means = Vec::with_capacity(1000);
-
-    for _ in 0..1000 {
-        let mut sum = 0.0;
-        let mut w_sum = 0.0;
-        for _ in 0..n {
-            let idx = rng.gen_range(0..n);
-            let w = items[idx].dimension.default_weight();
-            sum += items[idx].calibrated_similarity * w;
-            w_sum += w;
-        }
-        boot_means.push(if w_sum > 0.0 { sum / w_sum } else { point_estimate });
-    }
-
-    boot_means.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let raw_low = boot_means[25];
-    let raw_high = boot_means[974];
-
-    // Shift centered around weighted dimension point estimate
-    let boot_med = boot_means[500];
-    let low = (point_estimate - (boot_med - raw_low).max(0.4)).clamp(0.0, point_estimate);
-    let high = (point_estimate + (raw_high - boot_med).max(0.4)).clamp(point_estimate, 100.0);
-    (low, high)
 }

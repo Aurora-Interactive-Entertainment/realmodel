@@ -1,0 +1,142 @@
+use crate::models::*;
+use crate::probes::{derive_seed_bytes, generate_probe_suite};
+use crate::scoring::{build_full_audit_report, compare_trace_pair, compute_self_baselines};
+
+pub(crate) fn answer_for(probe: &CanonicalProbeRequest) -> CanonicalTrace {
+    let mut trace = CanonicalTrace { finish_reason: Some("stop".into()),
+        timing: StreamTiming { ttft_ms: 300.0, total_ms: 600.0, ..Default::default() }, ..Default::default() };
+    trace.text = match &probe.rubric {
+        ProbeRubric::TieBreakerChoice { valid_tokens } => valid_tokens[0].clone(),
+        ProbeRubric::BpeBoundaryExact { expected_answer } => expected_answer.clone(),
+        ProbeRubric::SystemPromptSniffer { canary_token, .. } => format!("{} {}", "word ".repeat(100), canary_token),
+        ProbeRubric::ThinkingVerification { expected_final_token, intermediate_milestones } => format!("{} {}", intermediate_milestones.join(" "), expected_final_token),
+        ProbeRubric::CapabilityExact { expected_answers } => expected_answers.join(" "),
+        ProbeRubric::LongContextNeedles { depth_facts, combined_checksum } => format!("{} {}", depth_facts.iter().map(|(_,v)| v.as_str()).collect::<Vec<_>>().join(" "), combined_checksum),
+        ProbeRubric::SyntheticVisionCount { expected_code, .. } => expected_code.clone(),
+        ProbeRubric::NativeToolCall { expected_tool_name, expected_key_values, .. } => {
+            let arguments: serde_json::Map<String, serde_json::Value> = expected_key_values.iter().map(|(key,value)| {
+                let value = match key.as_str() { "latency_threshold_ms" => serde_json::json!(value.parse::<i64>().unwrap()),
+                    "dry_run" => serde_json::json!(true), _ => serde_json::json!(value) };
+                (key.clone(), value)
+            }).collect();
+            let arguments = serde_json::Value::Object(arguments);
+            trace.tool_calls.push(NormalizedToolCall { name: expected_tool_name.clone(), arguments_raw: arguments.to_string(), arguments_json: Some(arguments) });
+            String::new()
+        }
+        _ => "- 核心结论：节点状态稳定。\n- 校验通过：系统延迟符合预期。".into(),
+    };
+    trace
+}
+
+pub(crate) fn fixture() -> (OfficialBaselineSummary, Vec<BaselineProbeRecord>, Vec<CanonicalTrace>) {
+    let (seed_hex, seed) = derive_seed_bytes(Some("回归测试"));
+    let records: Vec<_> = generate_probe_suite(AuditTier::Quick, false, seed)
+        .into_iter()
+        .map(|probe| {
+            let trace = CanonicalTrace {
+                text: "有效的模型回答".into(),
+                finish_reason: Some("stop".into()),
+                ..Default::default()
+            };
+            BaselineProbeRecord {
+                official_secondary: probe.is_self_cal_anchor.then(|| trace.clone()),
+                self_similarity: probe.is_self_cal_anchor.then_some(1.0),
+                official_primary: trace,
+                probe,
+            }
+        })
+        .collect();
+    let traces = records.iter().map(|r| r.official_primary.clone()).collect();
+    let summary = OfficialBaselineSummary {
+        id: "baseline-regression".into(), name: "回归基准".into(),
+        model_id: "fixture".into(), protocol: ProtocolType::OpenAiChat,
+        tier: AuditTier::Quick, enable_vision: false, seed_hex,
+        created_at: "2026-11-27 12:00:00".into(), probe_count: records.len(),
+        supports_logprobs: false, supports_native_thinking: false,
+        self_baselines: compute_self_baselines(&records),
+    };
+    (summary, records, traces)
+}
+
+fn report(summary: &OfficialBaselineSummary, records: &[BaselineProbeRecord], traces: &[CanonicalTrace]) -> AuditReport {
+    build_full_audit_report("report".into(), "回归报告".into(), "2026-11-27".into(),
+        AuditTier::Quick, "saved_baseline".into(), summary, "待测".into(),
+        ProtocolType::OpenAiChat, "https://example.com".into(), "fixture".into(),
+        records, traces, false, None)
+}
+
+#[test]
+fn failed_requests_must_not_prove_model_replacement() {
+    let (summary, records, mut traces) = fixture();
+    for trace in &mut traces { trace.error = Some("HTTP 401".into()); }
+    let result = report(&summary, &records, &traces);
+    assert_eq!(serde_json::to_value(result.verdict).unwrap(), "inconclusive");
+}
+
+#[test]
+fn empty_responses_must_not_prove_authenticity() {
+    let (summary, mut records, _) = fixture();
+    for record in &mut records { record.official_primary = CanonicalTrace::default(); }
+    let traces = vec![CanonicalTrace::default(); records.len()];
+    let result = report(&summary, &records, &traces);
+    assert_eq!(serde_json::to_value(result.verdict).unwrap(), "inconclusive");
+}
+
+#[test]
+fn reasoning_probe_must_not_disclose_its_answer() {
+    let (_, records, _) = fixture();
+    for record in records {
+        if let ProbeRubric::ThinkingVerification { expected_final_token, .. } = record.probe.rubric {
+            assert!(!record.probe.user_prompt.contains(&expected_final_token));
+        }
+    }
+}
+
+#[test]
+fn native_tools_must_validate_boolean_and_numeric_types() {
+    let (_, records, _) = fixture();
+    let record = records.iter().find(|r| !r.probe.tools.is_empty()).unwrap();
+    let ProbeRubric::NativeToolCall { expected_tool_name, expected_key_values, .. } = &record.probe.rubric else { unreachable!() };
+    let mut args = serde_json::Map::new();
+    for (key, value) in expected_key_values {
+        args.insert(key.clone(), if key == "latency_threshold_ms" {
+            serde_json::json!(value.parse::<i64>().unwrap())
+        } else if key == "dry_run" { serde_json::json!(true) } else { serde_json::json!(value) });
+    }
+    args.insert("dry_run".into(), serde_json::json!(true));
+    let good = CanonicalTrace {
+        tool_calls: vec![NormalizedToolCall { name: expected_tool_name.clone(),
+            arguments_raw: serde_json::Value::Object(args.clone()).to_string(),
+            arguments_json: Some(serde_json::Value::Object(args.clone())) }],
+        ..Default::default()
+    };
+    assert_eq!(compare_trace_pair(&record.probe, &good, &good).raw_similarity, 1.0);
+    for (key, wrong) in [("dry_run", serde_json::json!(false)), ("dry_run", serde_json::json!("true")),
+        ("latency_threshold_ms", serde_json::json!("200"))] {
+        let mut bad = good.clone();
+        bad.tool_calls[0].arguments_json.as_mut().unwrap()[key] = wrong;
+        assert!(compare_trace_pair(&record.probe, &good, &bad).raw_similarity < 0.9, "未拦截字段 {key}");
+    }
+}
+
+#[test]
+fn sse_preserves_utf8_and_rejects_protocol_errors() {
+    use crate::adapters::sse::SseDecoder;
+    let input = "data: {\"text\":\"中文🙂\"}\r\n\r\ndata: [DONE]\n\n";
+    for split in 1..input.len() {
+        let mut parser = SseDecoder::default();
+        let mut events = parser.push(&input.as_bytes()[..split]).unwrap();
+        events.extend(parser.push(&input.as_bytes()[split..]).unwrap());
+        parser.finish().unwrap();
+        assert_eq!(events[0]["text"], "中文🙂");
+        assert!(parser.done);
+    }
+    for input in ["data: {bad}\n\n", "data: {\"type\":\"error\",\"error\":{\"message\":\"secret\"}}\n\n",
+        "data: {\"type\":\"response.failed\"}\n\n"] {
+        let error = SseDecoder::default().push(input.as_bytes()).unwrap_err();
+        assert!(!error.message.contains("secret"));
+    }
+    let mut parser = SseDecoder::default();
+    parser.push(b"data: {\"x\":").unwrap();
+    assert!(parser.finish().is_err());
+}
