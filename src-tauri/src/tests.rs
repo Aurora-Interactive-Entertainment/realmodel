@@ -1,4 +1,4 @@
-use std::sync::{Arc, atomic::AtomicBool};
+use tokio_util::sync::CancellationToken;
 use base64::Engine;
 use crate::models::*;
 use crate::probes::{derive_seed_bytes, generate_probe_suite};
@@ -89,7 +89,7 @@ async fn cross_protocol_audit_and_baseline_reuse_persist_no_credentials() {
     let replaced = model_server(ProtocolType::OpenAiChat,probes,true).await;
     let dir = std::env::temp_dir().join(format!("realmodel_test_{}",uuid::Uuid::new_v4()));
     let store = AppStorage::new(&dir).unwrap();
-    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel = CancellationToken::new();
     let request = StartAuditRequest { report_title:None,
         official:OfficialReferenceInput::LiveEndpoint { endpoint:official.endpoint(ProtocolType::AnthropicMessages),baseline_save_name:Some("测试基准".into()) },
         suspect:mirror.endpoint(ProtocolType::OpenAiChat),tier:AuditTier::Quick,enable_vision:false,force_full_run:false,custom_seed:Some("e2e-fixed-seed".into()) };

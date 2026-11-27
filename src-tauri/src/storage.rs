@@ -38,6 +38,7 @@ impl AppStorage {
         let conn = self.open_conn()?;
         conn.execute_batch(
             r#"
+            BEGIN IMMEDIATE;
             CREATE TABLE IF NOT EXISTS official_baselines (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
@@ -79,6 +80,7 @@ impl AppStorage {
                 red_line_count INTEGER NOT NULL,
                 report_json TEXT NOT NULL
             );
+            COMMIT;
             "#,
         )
         .map_err(|e| format!("初始化数据库表结构失败: {}", e))?;
@@ -194,7 +196,7 @@ impl AppStorage {
         }
 
         Ok(PortableBaselineBundle {
-            format_version: "realmodel.baseline.v1".to_string(),
+            format_version: crate::baseline::BASELINE_FORMAT.to_string(),
             exported_at: chrono::Local::now().to_rfc3339(),
             summary,
             probes,

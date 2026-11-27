@@ -1,5 +1,10 @@
 import React, { useEffect, useRef } from "react";
-import * as echarts from "echarts";
+import * as echarts from "echarts/core";
+import { RadarChart, ScatterChart } from "echarts/charts";
+import { GridComponent, LegendComponent, MarkLineComponent, RadarComponent, TooltipComponent } from "echarts/components";
+import { CanvasRenderer } from "echarts/renderers";
+import { escapeHtml } from "../../lib/security";
+echarts.use([RadarChart, ScatterChart, GridComponent, LegendComponent, MarkLineComponent, RadarComponent, TooltipComponent, CanvasRenderer]);
 import type { DimensionScore, ProbeComparisonItem } from "../../types";
 
 interface RadarProps {
@@ -143,7 +148,7 @@ export const DilutionScatterChart: React.FC<ScatterProps> = ({ probes }) => {
         textStyle: { color: "#e2e8f0", fontSize: 12 },
         formatter: (params: { data: [number, number, string, string] }) => {
           const [ttft, sim, pid, title] = params.data;
-          return `<div style="font-weight:700;margin-bottom:3px;">[${pid}] ${title}</div>
+          return `<div style="font-weight:700;margin-bottom:3px;">[${escapeHtml(pid)}] ${escapeHtml(title)}</div>
                   <div>校准相似度: <b>${sim}%</b></div>
                   <div>首字延迟 (TTFT): <b>${ttft} ms</b></div>`;
         },

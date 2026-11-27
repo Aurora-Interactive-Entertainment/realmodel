@@ -33,11 +33,7 @@ pub(crate) fn fixture() -> (OfficialBaselineSummary, Vec<BaselineProbeRecord>, V
     let records: Vec<_> = generate_probe_suite(AuditTier::Quick, false, seed)
         .into_iter()
         .map(|probe| {
-            let trace = CanonicalTrace {
-                text: "有效的模型回答".into(),
-                finish_reason: Some("stop".into()),
-                ..Default::default()
-            };
+            let trace = answer_for(&probe);
             BaselineProbeRecord {
                 official_secondary: probe.is_self_cal_anchor.then(|| trace.clone()),
                 self_similarity: probe.is_self_cal_anchor.then_some(1.0),
@@ -48,6 +44,7 @@ pub(crate) fn fixture() -> (OfficialBaselineSummary, Vec<BaselineProbeRecord>, V
         .collect();
     let traces = records.iter().map(|r| r.official_primary.clone()).collect();
     let summary = OfficialBaselineSummary {
+        probe_revision: crate::baseline::PROBE_REVISION,
         id: "baseline-regression".into(), name: "回归基准".into(),
         model_id: "fixture".into(), protocol: ProtocolType::OpenAiChat,
         tier: AuditTier::Quick, enable_vision: false, seed_hex,

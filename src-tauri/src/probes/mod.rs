@@ -86,11 +86,7 @@ pub fn generate_probe_suite(
     let mut rng = ChaCha8Rng::from_seed(seed32);
     let mut probes: Vec<CanonicalProbeRequest> = Vec::new();
 
-    let (d1_n, d2_n, d3_n, d4_n, d5_n, d6_ctx_n) = match tier {
-        AuditTier::Quick => (4usize, 4usize, 4usize, 2usize, 4usize, 0usize),
-        AuditTier::Standard => (10usize, 8usize, 8usize, 6usize, 10usize, 4usize),
-        AuditTier::Deep => (20usize, 18usize, 16usize, 14usize, 20usize, 8usize),
-    };
+    let [d1_n, d2_n, d3_n, d4_n, d5_n, d6_ctx_n] = tier.probe_counts();
 
     // =========================================================================
     // STAGE 1: Fast Gatekeepers (D1 Lexical/Stylometric + D3 Tokenizer/Wrapper)
@@ -571,11 +567,7 @@ pub fn generate_probe_suite(
     }
 
     if enable_vision {
-        let vision_count = match tier {
-            AuditTier::Quick => 1usize,
-            AuditTier::Standard => 2usize,
-            AuditTier::Deep => 4usize,
-        };
+        let vision_count = tier.vision_count();
         for i in 0..vision_count {
             let (b64_png, red_sq, blue_cir) = vision_synth::synthesize_grid_png(&mut rng);
             let expected_code = format!("RED={};BLUE={}", red_sq, blue_cir);

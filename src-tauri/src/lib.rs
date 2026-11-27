@@ -6,6 +6,8 @@ pub mod models;
 pub mod probes;
 pub mod scoring;
 pub mod storage;
+pub mod baseline;
+pub mod tasks;
 
 #[cfg(test)]
 mod tests;
@@ -13,8 +15,9 @@ mod tests;
 mod regression_tests;
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod lifecycle_tests;
 
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use tauri::Manager;
@@ -35,7 +38,7 @@ pub fn run() {
 
             app.manage(AppState {
                 storage: Arc::new(storage),
-                cancel_flag: Arc::new(AtomicBool::new(false)),
+                tasks: tasks::TaskManager::default(),
             });
             Ok(())
         })

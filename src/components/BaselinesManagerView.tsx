@@ -77,15 +77,18 @@ export const BaselinesManagerView: React.FC<BaselinesManagerViewProps> = ({
   };
 
   const handleDelete = async (b: OfficialBaselineSummary) => {
-    await api.deleteOfficialBaseline(b.id);
-    await onRefresh();
+    if (!window.confirm(`确认删除基准「${b.name}」？已保存的报告仍会保留。`)) return;
+    try { await api.deleteOfficialBaseline(b.id); await onRefresh(); }
+    catch (error) { setStatusMsg(`删除失败：${String(error)}`); }
   };
 
   const handleSaveRename = async (id: string) => {
     if (!renameText.trim()) return;
-    await api.renameOfficialBaseline(id, renameText.trim());
-    setRenamingId(null);
-    await onRefresh();
+    try {
+      await api.renameOfficialBaseline(id, renameText.trim());
+      setRenamingId(null);
+      await onRefresh();
+    } catch (error) { setStatusMsg(`重命名失败：${String(error)}`); }
   };
 
   const handleLaunchRecord = async () => {
@@ -94,6 +97,7 @@ export const BaselinesManagerView: React.FC<BaselinesManagerViewProps> = ({
       return;
     }
     setStatusMsg(null);
+    try {
     await onRecordOfficialOnly({
       baseline_name:
         baselineName.trim() || `${modelId.trim()} (${TIER_META[tier].title})`,
@@ -108,8 +112,9 @@ export const BaselinesManagerView: React.FC<BaselinesManagerViewProps> = ({
       enable_vision: enableVision,
       custom_seed: customSeed.trim() || null,
     });
-    setApiKey("");
     setShowRecordDrawer(false);
+    } catch (error) { setStatusMsg(`采集失败：${String(error)}`); }
+    finally { setApiKey(""); }
   };
 
   return (

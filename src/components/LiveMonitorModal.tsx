@@ -36,7 +36,7 @@ export const LiveMonitorModal: React.FC<LiveMonitorModalProps> = ({
       case "suspect_probing":
         return `阶段 C · 待测渠道渐进漏斗探测 (Stage ${latestEvent.stage}/3)`;
       case "early_stopped":
-        return "智能熔断 · 已识破非原版模型并跳过昂贵长文本探针";
+        return "省流停止 · 前序差异较大，已跳过长文本探针";
       case "scoring":
         return "阶段 D · OLS 分词回归、Bootstrap 置信区间与 GMM 掺水聚类";
       default:
@@ -152,7 +152,7 @@ export const LiveMonitorModal: React.FC<LiveMonitorModalProps> = ({
           <div className="flex items-center gap-2 text-[11px] text-slate-500 bg-slate-950/50 px-3 py-2 rounded-lg border border-slate-800/60">
             <ShieldAlert className="w-4 h-4 text-emerald-400 shrink-0" />
             <span>
-              零凭据落盘保护：您输入的 API Key 仅驻留于本次进程内存态，评测结束后自动擦除，绝不写入本地数据库或报告文件。
+              API Key 不作为配置保存，任务结束后清空输入。取消会停止本地请求与重试，已被上游处理的请求仍可能计费。
             </span>
           </div>
         </div>

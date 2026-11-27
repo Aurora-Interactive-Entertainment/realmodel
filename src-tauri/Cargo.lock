@@ -3228,6 +3228,7 @@ dependencies = [
  "tauri-build",
  "tiktoken-rs",
  "tokio",
+ "tokio-util",
  "uuid",
  "winreg 0.52.0",
  "zeroize",
@@ -4517,6 +4518,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
+ "futures-util",
  "pin-project-lite",
  "tokio",
 ]

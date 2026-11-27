@@ -79,6 +79,7 @@ export interface DimensionSelfBaseline {
 }
 
 export interface OfficialBaselineSummary {
+  probe_revision: number;
   id: string;
   name: string;
   model_id: string;

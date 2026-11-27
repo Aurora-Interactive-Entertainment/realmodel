@@ -1,4 +1,3 @@
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use base64::Engine;
@@ -18,7 +17,7 @@ use crate::storage::AppStorage;
 
 pub struct AppState {
     pub storage: Arc<AppStorage>,
-    pub cancel_flag: Arc<AtomicBool>,
+    pub tasks: crate::tasks::TaskManager,
 }
 
 fn sanitize_filename(name: &str) -> String {
@@ -47,8 +46,8 @@ pub async fn start_audit(
     req: StartAuditRequest,
 ) -> Result<AuditReport, String> {
     let storage = state.storage.clone();
-    let cancel = state.cancel_flag.clone();
-    execute_full_audit(req, &storage, &cancel, |ev| {
+    let task = state.tasks.start()?;
+    execute_full_audit(req, &storage, &task.token, |ev| {
         let _ = app.emit("audit-progress", &ev);
     })
     .await
@@ -61,9 +60,8 @@ pub async fn record_official_baseline(
     req: RecordBaselineOnlyRequest,
 ) -> Result<OfficialBaselineSummary, String> {
     let storage = state.storage.clone();
-    let cancel = state.cancel_flag.clone();
-    cancel.store(false, Ordering::SeqCst);
-    let (summary, _) = record_official_baseline_flow(&req, &storage, &cancel, |ev| {
+    let task = state.tasks.start()?;
+    let (summary, _) = record_official_baseline_flow(&req, &storage, &task.token, |ev| {
         let _ = app.emit("audit-progress", &ev);
     })
     .await?;
@@ -72,8 +70,7 @@ pub async fn record_official_baseline(
 
 #[tauri::command]
 pub async fn cancel_running_task(state: State<'_, AppState>) -> Result<(), String> {
-    state.cancel_flag.store(true, Ordering::SeqCst);
-    Ok(())
+    state.tasks.cancel()
 }
 
 #[tauri::command]
@@ -143,14 +140,14 @@ pub async fn import_official_baseline_dialog(
         return Ok(None);
     };
 
+    let size = std::fs::metadata(handle.path()).map_err(|_| "读取基准文件信息失败")?.len();
+    if size > crate::baseline::MAX_BASELINE_BYTES { return Err("基准文件超过 16 MiB 上限".into()); }
     let raw = std::fs::read_to_string(handle.path())
         .map_err(|e| format!("读取基准包文件失败: {}", e))?;
     let mut bundle: PortableBaselineBundle =
         serde_json::from_str(&raw).map_err(|e| format!("基准包格式无效: {}", e))?;
 
-    if bundle.probes.is_empty() {
-        return Err("基准包中不包含任何有效探针数据".to_string());
-    }
+    crate::baseline::validate_bundle(&mut bundle)?;
 
     // Assign a fresh local ID if colliding or keep clean imported tag
     bundle.summary.id = format!("base-{}", uuid::Uuid::new_v4());

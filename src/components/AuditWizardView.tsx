@@ -91,6 +91,7 @@ export const AuditWizardView: React.FC<AuditWizardViewProps> = ({
       if (found) {
         setSusModelId(found.model_id);
         setTier(found.tier);
+        setEnableVision(found.enable_vision);
       }
     } else if (baselines.length > 0 && !selectedBaselineId) {
       setSelectedBaselineId(baselines[0].id);
@@ -177,6 +178,16 @@ export const AuditWizardView: React.FC<AuditWizardViewProps> = ({
         setValidationError("请先选择一个已保存的官方基准，或切换为实时请求官方 API");
         return;
       }
+      const rank = { quick: 0, standard: 1, deep: 2 };
+      if (!selectedBaseline || selectedBaseline.probe_revision !== 2) {
+        setValidationError("基准版本不兼容，请使用当前版本重新采集");
+        return;
+      }
+      if (rank[tier] > rank[selectedBaseline.tier] || (enableVision && !selectedBaseline.enable_vision)) {
+        setValidationError("所选基准无法覆盖当前档位或视觉探针，请降低档位或重新采集基准");
+        return;
+      }
+      try {
       await onLaunchAudit({
         report_title: reportTitle.trim() || null,
         official: {
@@ -196,11 +207,14 @@ export const AuditWizardView: React.FC<AuditWizardViewProps> = ({
         force_full_run: forceFullRun,
         custom_seed: customSeed.trim() || null,
       });
+      } catch (error) { setValidationError(String(error)); }
+      finally { setOffApiKey(""); setSusApiKey(""); }
     } else {
       if (!offBaseUrl.trim() || !offModelId.trim()) {
         setValidationError("请完整填写左侧官方模型的 Base URL 与模型 ID");
         return;
       }
+      try {
       await onLaunchAudit({
         report_title: reportTitle.trim() || null,
         official: {
@@ -226,6 +240,8 @@ export const AuditWizardView: React.FC<AuditWizardViewProps> = ({
         force_full_run: forceFullRun,
         custom_seed: customSeed.trim() || null,
       });
+      } catch (error) { setValidationError(String(error)); }
+      finally { setOffApiKey(""); setSusApiKey(""); }
     }
   };
 
@@ -342,6 +358,8 @@ export const AuditWizardView: React.FC<AuditWizardViewProps> = ({
                         );
                         if (found) {
                           setSusModelId(found.model_id);
+                           setTier(found.tier);
+                           setEnableVision(found.enable_vision);
                         }
                       }}
                       className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-emerald-500"
@@ -439,7 +457,7 @@ export const AuditWizardView: React.FC<AuditWizardViewProps> = ({
                       >
                         <div className="font-semibold">题池乱序抽样</div>
                         <div className="text-[11px] opacity-80 mt-0.5">
-                          从基准题库随机抽样打乱顺序，防同一中转站请求缓存
+                          各维度内随机抽样并保留自洽锚点；重放题目仍可能被缓存
                         </div>
                       </button>
                     </div>

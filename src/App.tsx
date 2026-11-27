@@ -59,17 +59,20 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
+    let disposed = false;
     api
       .onAuditProgress((ev) => {
         setLatestProgress(ev);
         setProgressLogs((prev) => [...prev.slice(-80), ev]);
       })
       .then((fn) => {
-        unlisten = fn;
+        if (disposed) fn();
+        else unlisten = fn;
       })
       .catch(() => {});
 
     return () => {
+      disposed = true;
       if (unlisten) unlisten();
     };
   }, []);
@@ -89,6 +92,7 @@ export const App: React.FC = () => {
       setActiveTab("report_detail");
     } catch (e) {
       setGlobalError(String(e));
+      throw e;
     } finally {
       setIsRunning(false);
     }
@@ -105,6 +109,7 @@ export const App: React.FC = () => {
       await refreshData();
     } catch (e) {
       setGlobalError(String(e));
+      throw e;
     } finally {
       setIsRunning(false);
     }

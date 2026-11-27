@@ -30,6 +30,10 @@ pub enum AuditTier {
 }
 
 impl AuditTier {
+    pub fn probe_counts(self) -> [usize; 6] {
+        match self { Self::Quick => [4,4,4,2,4,0], Self::Standard => [10,8,8,6,10,4], Self::Deep => [20,18,16,14,20,8] }
+    }
+    pub fn vision_count(self) -> usize { match self { Self::Quick => 1, Self::Standard => 2, Self::Deep => 4 } }
     pub fn display_name(&self) -> &'static str {
         match self {
             AuditTier::Quick => "Quick 快速摸底",
@@ -295,6 +299,8 @@ pub struct DimensionSelfBaseline {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OfficialBaselineSummary {
+    #[serde(default)]
+    pub probe_revision: u32,
     pub id: String,
     pub name: String,
     pub model_id: String,

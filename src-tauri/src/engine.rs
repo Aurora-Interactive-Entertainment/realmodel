@@ -1,12 +1,9 @@
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-
-use rand::seq::SliceRandom;
-use tokio::sync::Semaphore;
+use futures_util::{stream, StreamExt};
+use tokio_util::sync::CancellationToken;
 
 use crate::adapters::{build_system_http_client, execute_probe_with_retry, mask_endpoint_host};
 use crate::models::{
-    AuditProgressEvent, AuditReport, AuditTier, BaselineProbeRecord, BaselineReuseStrategy,
+    AuditProgressEvent, AuditReport, BaselineProbeRecord,
     CanonicalProbeRequest, CanonicalTrace, EphemeralEndpointConfig, OfficialBaselineSummary,
     OfficialReferenceInput, RecordBaselineOnlyRequest, StartAuditRequest,
 };
@@ -22,12 +19,14 @@ const CONCURRENCY_LIMIT: usize = 4;
 pub async fn record_official_baseline_flow<F>(
     req: &RecordBaselineOnlyRequest,
     storage: &AppStorage,
-    cancel_flag: &Arc<AtomicBool>,
+    cancel_flag: &CancellationToken,
     mut emit_progress: F,
 ) -> Result<(OfficialBaselineSummary, Vec<BaselineProbeRecord>), String>
 where
     F: FnMut(AuditProgressEvent),
 {
+    crate::baseline::validate_endpoint(&req.official)?;
+    if cancel_flag.is_cancelled() { return Err("任务已手动取消".into()); }
     let (seed_hex, seed32) = derive_seed_bytes(req.custom_seed.as_deref());
     let probes = generate_probe_suite(req.tier, req.enable_vision, seed32);
     let anchor_count = probes.iter().filter(|p| p.is_self_cal_anchor).count();
@@ -73,14 +72,14 @@ where
     )
     .await?;
 
-    let err_count = primary_traces.iter().filter(|t| t.error.is_some()).count();
-    if err_count * 2 >= probes.len().max(1) {
+    let err_count = primary_traces.iter().filter(|t| !t.is_usable()).count();
+    if err_count > 0 {
         let first_err = primary_traces
             .iter()
             .find_map(|t| t.error.clone())
             .unwrap_or_else(|| "未知错误".to_string());
         return Err(format!(
-            "官方接口超过半数请求失败（{}/{}），首条错误：{}。请检查官方 URL、模型名与 API Key 后重试。",
+            "官方基准存在无效采样（{}/{}），未保存不完整基准。首条错误：{}。请检查配置后重新采集。",
             err_count,
             probes.len(),
             first_err
@@ -115,6 +114,9 @@ where
     )
     .await?;
 
+    if secondary_traces.iter().any(|t| !t.is_usable()) {
+        return Err("自洽校准采样失败，未保存基准，请重试".into());
+    }
     let mut sec_iter = secondary_traces.into_iter();
     let mut records: Vec<BaselineProbeRecord> = Vec::with_capacity(probes.len());
     let mut supports_logprobs = false;
@@ -152,6 +154,7 @@ where
 
     let self_baselines = compute_self_baselines(&records);
     let summary = OfficialBaselineSummary {
+        probe_revision: crate::baseline::PROBE_REVISION,
         id: format!("base-{}", uuid::Uuid::new_v4()),
         name: if req.baseline_name.trim().is_empty() {
             format!(
@@ -181,16 +184,17 @@ where
 pub async fn execute_full_audit<F>(
     req: StartAuditRequest,
     storage: &AppStorage,
-    cancel_flag: &Arc<AtomicBool>,
+    cancel_flag: &CancellationToken,
     mut emit_progress: F,
 ) -> Result<AuditReport, String>
 where
     F: FnMut(AuditProgressEvent),
 {
-    cancel_flag.store(false, Ordering::SeqCst);
+    crate::baseline::validate_endpoint(&req.suspect)?;
+    if cancel_flag.is_cancelled() { return Err("任务已手动取消".into()); }
 
     // Step 1: Obtain Official Baseline (Live record + persist, OR load from saved SQLite baseline)
-    let (reference_mode, baseline_summary, mut selected_records) = match &req.official {
+    let (reference_mode, mut baseline_summary, mut selected_records) = match &req.official {
         OfficialReferenceInput::LiveEndpoint {
             endpoint,
             baseline_save_name,
@@ -223,25 +227,27 @@ where
             strategy,
         } => {
             let bundle = storage.load_baseline_bundle(baseline_id)?;
-            let filtered = select_records_from_saved_baseline(
-                bundle.probes,
+            let summary = bundle.summary.clone();
+            let filtered = crate::baseline::select_records(
+                bundle,
                 req.tier,
                 req.enable_vision,
                 *strategy,
-            );
+            )?;
             if filtered.is_empty() {
                 return Err("所选官方基准中无可用探针记录".to_string());
             }
-            ("saved_baseline".to_string(), bundle.summary, filtered)
+            ("saved_baseline".to_string(), summary, filtered)
         }
     };
 
-    if cancel_flag.load(Ordering::SeqCst) {
+    if cancel_flag.is_cancelled() {
         return Err("任务已手动取消".to_string());
     }
 
     // Sort records by stage (Stage 1 -> Stage 2 -> Stage 3) so Funnel Circuit Breaker works cleanly
     selected_records.sort_by_key(|r| r.probe.stage);
+    baseline_summary.self_baselines = compute_self_baselines(&selected_records);
 
     let total_suspect_probes = selected_records.len();
     let client = build_system_http_client();
@@ -354,6 +360,7 @@ where
         early_stop_reason,
     );
 
+    if cancel_flag.is_cancelled() { return Err("任务已手动取消".into()); }
     storage.save_report(&report)?;
 
     emit_progress(AuditProgressEvent {
@@ -373,47 +380,6 @@ where
     Ok(report)
 }
 
-fn select_records_from_saved_baseline(
-    mut pool: Vec<BaselineProbeRecord>,
-    target_tier: AuditTier,
-    enable_vision: bool,
-    strategy: BaselineReuseStrategy,
-) -> Vec<BaselineProbeRecord> {
-    if !enable_vision {
-        pool.retain(|r| r.probe.image_png_base64.is_none());
-    }
-
-    if strategy == BaselineReuseStrategy::SnapshotLock {
-        let max_cap = match target_tier {
-            AuditTier::Quick => 20usize,
-            AuditTier::Standard => 54usize,
-            AuditTier::Deep => 140usize,
-        };
-        if pool.len() <= max_cap {
-            return pool;
-        }
-        // Deterministic stride selection across dimensions when running Quick against a Deep saved snapshot
-        let step = (pool.len() as f64 / max_cap as f64).max(1.0);
-        let mut picked = Vec::with_capacity(max_cap);
-        for k in 0..max_cap {
-            let idx = ((k as f64 * step) as usize).min(pool.len() - 1);
-            picked.push(pool[idx].clone());
-        }
-        picked
-    } else {
-        // PoolSample: randomized order/subset from local cached official pool to defeat relay request caching
-        let mut rng = rand::thread_rng();
-        pool.shuffle(&mut rng);
-        let target_n = match target_tier {
-            AuditTier::Quick => 18usize,
-            AuditTier::Standard => 44usize,
-            AuditTier::Deep => 96usize,
-        };
-        pool.truncate(target_n);
-        pool
-    }
-}
-
 fn check_stage2_circuit_breaker(
     baseline: &OfficialBaselineSummary,
     records: &[BaselineProbeRecord],
@@ -423,29 +389,32 @@ fn check_stage2_circuit_breaker(
     let mut usage_pairs = Vec::new();
 
     for (rec, sus) in records.iter().zip(suspect_traces.iter()) {
+        if !rec.official_primary.is_usable() || !sus.is_usable() { continue; }
         let d = compare_trace_pair(&rec.probe, &rec.official_primary, sus);
         let self_ceil = baseline
             .self_baselines
             .iter()
             .find(|b| b.dimension == rec.probe.dimension)
             .map(|b| b.mean_self_sim)
-            .unwrap_or(0.92);
+            .unwrap_or(0.0);
+        if self_ceil <= 0.0 { continue; }
         cal_scores.push((d.raw_similarity / self_ceil).clamp(0.0, 1.0) * 100.0);
 
         if let (Some(oi), Some(si)) = (
             rec.official_primary.usage.input_tokens,
             sus.usage.input_tokens,
         ) {
-            if oi > 0 && si > 0 {
+            if rec.probe.dimension == crate::models::ProbeDimension::TokenizerWrapper && oi > 0 && si > 0 {
                 usage_pairs.push((oi, si));
             }
         }
     }
 
+    if cal_scores.len() * 5 < records.len() * 4 { return None; }
     let mean_cal = cal_scores.iter().sum::<f64>() / (cal_scores.len().max(1) as f64);
     if mean_cal < 44.0 {
         return Some(format!(
-            "前两阶段核心指纹校准分仅为 {:.1}% (< 45% 熔断线)，已实锤非目标官方模型，自动跳过高成本长上下文与视觉探针以节省开销。",
+            "前两阶段行为相似度为 {:.1}% (< 44% 省流阈值)，差异较大，已跳过长上下文与视觉探针；结论仅覆盖实际执行范围。",
             mean_cal
         ));
     }
@@ -453,7 +422,7 @@ fn check_stage2_circuit_breaker(
     if let Some(reg) = compute_tokenizer_regression(&usage_pairs) {
         if (reg.slope_beta - 1.0).abs() > 0.16 && reg.r_squared > 0.85 && mean_cal < 68.0 {
             return Some(format!(
-                "前两阶段检出底层 Tokenizer 计费斜率严重背离 (β={:.3}) 且综合相似度仅 {:.1}%，已确认底层模型被替换，自动跳过 Stage 3 高成本长上下文探针。",
+                "前两阶段计量斜率差异较大 (β={:.3}) 且行为相似度为 {:.1}%，已跳过第三阶段；该结果不能单独证明模型替换。",
                 reg.slope_beta, mean_cal
             ));
         }
@@ -466,40 +435,25 @@ async fn run_batch_probes<C>(
     client: &reqwest::Client,
     endpoint: &EphemeralEndpointConfig,
     probes: &[CanonicalProbeRequest],
-    cancel_flag: &Arc<AtomicBool>,
+    cancel_flag: &CancellationToken,
     mut on_each_done: C,
 ) -> Result<Vec<CanonicalTrace>, String>
 where
     C: FnMut(&CanonicalProbeRequest, &CanonicalTrace),
 {
-    let sem = Arc::new(Semaphore::new(CONCURRENCY_LIMIT));
-    let mut handles = Vec::with_capacity(probes.len());
-
-    for (idx, probe) in probes.iter().cloned().enumerate() {
-        let sem_clone = sem.clone();
-        let client_clone = client.clone();
-        let ep_clone = endpoint.clone();
-        let cancel_clone = cancel_flag.clone();
-
-        let handle = tokio::spawn(async move {
-            let _permit = sem_clone.acquire_owned().await.ok();
-            if cancel_clone.load(Ordering::SeqCst) {
-                let mut cancelled = CanonicalTrace::default();
-                cancelled.error = Some("已取消".to_string());
-                return (idx, probe, cancelled);
-            }
-            let trace = execute_probe_with_retry(&client_clone, &ep_clone, &probe).await;
-            (idx, probe, trace)
-        });
-        handles.push(handle);
-    }
-
+    // 有界并发按完成顺序反馈；取消时释放整个请求集合和重试等待，不遗留后台任务。
+    let mut pending = stream::iter(probes.to_vec().into_iter().enumerate()).map(|(idx,probe)| async move {
+        let trace = execute_probe_with_retry(client, endpoint, &probe).await;
+        (idx, probe, trace)
+    }).buffer_unordered(CONCURRENCY_LIMIT);
     let mut indexed_results: Vec<(usize, CanonicalTrace)> = Vec::with_capacity(probes.len());
-    for h in handles {
-        let (idx, probe, trace) = h.await.map_err(|e| format!("并发任务异常: {}", e))?;
-        if cancel_flag.load(Ordering::SeqCst) {
-            return Err("任务已手动取消".to_string());
-        }
+    loop {
+        let result = tokio::select! {
+            biased;
+            _ = cancel_flag.cancelled() => return Err("任务已手动取消".into()),
+            result = pending.next() => result,
+        };
+        let Some((idx, probe, trace)) = result else { break; };
         on_each_done(&probe, &trace);
         indexed_results.push((idx, trace));
     }

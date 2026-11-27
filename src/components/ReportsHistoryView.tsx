@@ -22,6 +22,12 @@ export const ReportsHistoryView: React.FC<ReportsHistoryViewProps> = ({
 }) => {
   const [query, setQuery] = useState("");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const handleDelete = async (item: AuditReportListItem) => {
+    if (!window.confirm(`确认删除报告「${item.report_title}」？此操作无法撤销。`)) return;
+    try { await onDeleteReport(item.id); setSelectedIds((ids) => ids.filter((id) => id !== item.id)); setError(null); }
+    catch (failure) { setError(`删除失败：${String(failure)}`); }
+  };
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -48,6 +54,7 @@ export const ReportsHistoryView: React.FC<ReportsHistoryViewProps> = ({
 
   return (
     <div className="space-y-5">
+      {error && <div role="alert" className="text-sm text-rose-300">{error}</div>}
       <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="text-lg font-bold text-slate-100">
@@ -227,7 +234,7 @@ export const ReportsHistoryView: React.FC<ReportsHistoryViewProps> = ({
                   </button>
 
                   <button
-                    onClick={() => onDeleteReport(item.id)}
+                    onClick={() => handleDelete(item)}
                     title="删除报告"
                     className="p-2 rounded-xl bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 transition cursor-pointer"
                   >
