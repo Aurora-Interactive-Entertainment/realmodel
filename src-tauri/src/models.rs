@@ -303,6 +303,18 @@ pub struct DimensionSelfBaseline {
     pub mean_self_sim: f64,
     pub std_self_sim: f64,
     pub sample_count: usize,
+    #[serde(default)]
+    pub min_self_sim: Option<f64>,
+}
+
+impl DimensionSelfBaseline {
+    pub fn usable_ceiling(&self) -> f64 {
+        use crate::scoring::probability::{ANCHORS, MIN_REPEATABILITY};
+        if self.dimension == ProbeDimension::LogprobsDist {
+            // D2 重复性仅决定准入，不用小分母放大待测分数。
+            if self.sample_count == ANCHORS && self.min_self_sim.is_some_and(|v| v >= MIN_REPEATABILITY) {1.0} else {0.0}
+        } else {self.mean_self_sim.clamp(0.0, 1.0)}
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

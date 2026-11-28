@@ -41,7 +41,7 @@ pub fn comparison_label(item:&ProbeComparisonItem)->&'static str {
         ScoringStatus::RequestFailed=>return "采样未完成，无法比较",
         ScoringStatus::EmptyResponse=>return "没有有效回答，未评分",
         ScoringStatus::MissingLogprobs=>return "概率证据不足，未评分",
-        ScoringStatus::InvalidLogprobs=>return "概率数据不合法，未评分",
+        ScoringStatus::InvalidLogprobs=>return "概率证据不可比，未评分",
         ScoringStatus::MissingCalibration=>return "缺少有效自洽校准，未评分",
         ScoringStatus::Scored=>{}
     }

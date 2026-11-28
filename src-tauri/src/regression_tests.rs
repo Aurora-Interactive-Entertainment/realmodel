@@ -8,8 +8,14 @@ pub(crate) fn answer_for(probe: &CanonicalProbeRequest) -> CanonicalTrace {
     if let Some(plan)=&probe.execution {trace.diagnostics.request=crate::diagnostics::snapshot(&serde_json::json!({"max_completion_tokens":plan.output_tokens,"temperature":probe.temperature}),plan.clone());}
     trace.text = match &probe.rubric {
         ProbeRubric::LogprobsBranching=>{
-            trace.logprobs=vec![TokenLogprobStep {token:"alpha".into(),logprob:0.8f64.ln(),top_candidates:vec![TokenCandidateProb {token:"alpha".into(),logprob:0.8f64.ln()},TokenCandidateProb {token:"beta".into(),logprob:0.2f64.ln()}]}];
-            "alpha".into()
+            trace.logprobs=vec![TokenLogprobStep {token:"A".into(),logprob:0.8f64.ln(),top_candidates:vec![TokenCandidateProb {token:"A".into(),logprob:0.8f64.ln()},TokenCandidateProb {token:"B".into(),logprob:0.2f64.ln()}]}];
+            if let Some(plan)=trace.diagnostics.request.plan.as_mut() {
+                plan.reasoning_mode=crate::execution::ReasoningMode::Disabled;
+                trace.diagnostics.request.parameters["reasoning_effort"]=serde_json::json!("none");
+                trace.diagnostics.request.parameters["logprobs"]=serde_json::json!(true);
+                trace.diagnostics.request.parameters["top_logprobs"]=serde_json::json!(5);
+            }
+            "A".into()
         },
         ProbeRubric::TieBreakerChoice { valid_tokens } => valid_tokens[0].clone(),
         ProbeRubric::BpeBoundaryExact { expected_answer } => expected_answer.clone(),
@@ -43,6 +49,7 @@ pub(crate) fn fixture() -> (OfficialBaselineSummary, Vec<BaselineProbeRecord>, V
                 sampling:Default::default(),reasoning_mode:crate::execution::ReasoningMode::ProviderDefault,
                 output_tokens:crate::execution::DEFAULT_OUTPUT_TOKENS,omit_optional:false});
             let trace = answer_for(&probe);
+            probe.execution=trace.diagnostics.request.plan.clone();
             BaselineProbeRecord {
                 official_secondary: probe.is_self_cal_anchor.then(|| trace.clone()),
                 self_similarity: probe.is_self_cal_anchor.then_some(1.0),

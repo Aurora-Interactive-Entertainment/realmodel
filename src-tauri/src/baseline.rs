@@ -3,12 +3,22 @@ use rand::seq::SliceRandom;
 use crate::models::*;
 use crate::scoring::{compare_trace_pair, compute_self_baselines};
 
-pub const BASELINE_FORMAT: &str = "realmodel.baseline.v3";
-pub const PROBE_REVISION: u32 = 3;
+pub const BASELINE_FORMAT: &str = "realmodel.baseline.v4";
+pub const PROBE_REVISION: u32 = 4;
 pub const MAX_BASELINE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_PROBES: usize = 256;
 const MAX_PROMPT_BYTES: usize = 512 * 1024;
 const MAX_TRACE_BYTES: usize = 256 * 1024;
+
+/// 保留可定位到 D2 控制参数的拒绝记录，其他维度仍可完成校准。
+pub fn can_record(probe: &CanonicalProbeRequest, trace: &CanonicalTrace) -> bool {
+    use crate::diagnostics::FailureKind;
+    trace.is_usable() || (probe.dimension == ProbeDimension::LogprobsDist
+        && trace.diagnostics.request.plan.is_some()
+        && ((trace.diagnostics.failure_kind == Some(FailureKind::ParameterMismatch)
+            && trace.diagnostics.request.plan.as_ref().is_some_and(|p|trace.usage.output_tokens.unwrap_or(0)<=p.output_tokens))
+            || (trace.diagnostics.failure_kind == Some(FailureKind::Http) && matches!(trace.diagnostics.http_status, Some(400 | 422)))))
+}
 
 pub fn validate_endpoint(endpoint: &EphemeralEndpointConfig) -> Result<(), String> {
     endpoint.options.sampling.validate()?;
@@ -46,10 +56,15 @@ pub fn validate_bundle(bundle: &mut PortableBaselineBundle) -> Result<(), String
             || !(1..=32768).contains(&p.max_tokens) || p.title.len() > 512 {
             return Err("基准包含重复 ID、异常探针参数或不匹配的阶段与维度".into());
         }
-        if !record.official_primary.is_usable() || record.official_primary.text.len() > MAX_TRACE_BYTES {
+        if !can_record(p,&record.official_primary) || record.official_primary.text.len() > MAX_TRACE_BYTES {
             return Err("基准包含失败或空白的官方响应，请重新采集".into());
         }
         let plan=p.execution.as_ref().ok_or("基准缺少实际采样参数，请重新采集")?;
+        if p.dimension==ProbeDimension::LogprobsDist && (!p.request_logprobs || !p.tools.is_empty()
+            || p.thinking_budget.is_some() || p.temperature!=crate::scoring::probability::TEMPERATURE
+            || plan.reasoning_mode!=crate::execution::ReasoningMode::Disabled) {
+            return Err("D2 基准缺少受控的非思考概率采样条件，请重新采集".into());
+        }
         if plan.sampling!=bundle.summary.sampling || plan.output_tokens<plan.sampling.initial_output_tokens
             || plan.output_tokens<crate::execution::required_output(p,plan.reasoning_mode)
             || plan.output_tokens>plan.sampling.max_output_tokens || record.official_primary.diagnostics.request.plan.as_ref()!=Some(plan)
@@ -58,8 +73,8 @@ pub fn validate_bundle(bundle: &mut PortableBaselineBundle) -> Result<(), String
             return Err("基准的采样策略、实际预算或参数记录不一致，请重新采集".into());
         }
         if p.is_self_cal_anchor {
-            let secondary = record.official_secondary.as_ref().filter(|t| t.is_usable()).ok_or("基准缺少有效的第二次自洽采样")?;
-            if !crate::diagnostics::comparable(&record.official_primary,secondary)
+            let secondary = record.official_secondary.as_ref().filter(|t| can_record(p,t)).ok_or("基准缺少有效的第二次自洽采样")?;
+            if (record.official_primary.is_usable() && secondary.is_usable() && !crate::diagnostics::comparable(&record.official_primary,secondary))
                 || secondary.diagnostics.request.plan.as_ref().is_some_and(|p|p.sampling!=plan.sampling)
                 || secondary.usage.output_tokens.is_some_and(|n|n>plan.output_tokens) {return Err("基准自洽校准的两次采样条件不一致".into());}
             record.self_similarity = Some(compare_trace_pair(p, &record.official_primary, secondary).raw_similarity);
@@ -71,6 +86,9 @@ pub fn validate_bundle(bundle: &mut PortableBaselineBundle) -> Result<(), String
         if count < required { return Err(format!("基准缺少 {} 档所需的 {} 探针",bundle.summary.tier.display_name(),dimension.code())); }
     }
     let vision_count = bundle.probes.iter().filter(|r| r.probe.image_png_base64.is_some()).count();
+    if bundle.probes.iter().filter(|r|r.probe.dimension==ProbeDimension::LogprobsDist && r.probe.is_self_cal_anchor).count()!=crate::scoring::probability::ANCHORS {
+        return Err("D2 基准必须包含三个独立的官方重复采样锚点".into());
+    }
     if bundle.summary.enable_vision && vision_count < bundle.summary.tier.vision_count() {
         return Err("基准的视觉标记与实际探针不一致".into());
     }

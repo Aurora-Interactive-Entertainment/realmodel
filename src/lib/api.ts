@@ -166,7 +166,7 @@ export function formatReportScore(report: Pick<AuditReport, "verdict" | "calibra
   return report.verdict === "inconclusive" ? "无法判断" : `${report.calibrated_similarity.toFixed(1)}%`;
 }
 
-export const BASELINE_PROBE_REVISION = 3;
+export const BASELINE_PROBE_REVISION = 4;
 
 export const api = {
   testConnection: (endpoint: EphemeralEndpointConfig) =>

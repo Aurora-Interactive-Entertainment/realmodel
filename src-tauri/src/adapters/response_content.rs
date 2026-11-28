@@ -62,9 +62,7 @@ impl ResponseContent {
         if value.is_null() {return;}
         let values=value.as_array().map(Vec::as_slice).unwrap_or_default();
         *self.observed.entry(event.into()).or_default()+=values.len();
-        let valid_token=|v:&Value|v["token"].is_string()&&v["logprob"].as_f64().is_some();
-        let malformed=!value.is_array()||values.iter().any(|v|!valid_token(v)
-            ||!v["top_logprobs"].is_null()&&v["top_logprobs"].as_array().is_none_or(|a|a.iter().any(|v|!valid_token(v))));
+        let malformed=super::openai_chat::malformed_logprobs(value);
         let mut parsed=Vec::new();super::openai_chat::parse_openai_logprobs(values,&mut parsed);
         // 空快照不能覆盖已收集的概率；后到的低优先级事件也不能重复累计。
         if parsed.is_empty()&&!malformed {return;}

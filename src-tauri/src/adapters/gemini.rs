@@ -179,7 +179,9 @@ pub async fn run_probe(
                 }
 
                 if let Some(lpr) = cand.get("logprobsResult") {
-                    parse_gemini_logprobs(lpr, &mut logprobs_out);
+                    if !parse_gemini_logprobs(lpr, &mut logprobs_out) {
+                        stream.diagnostics.logprobs.get_or_insert_with(Default::default).malformed=true;
+                    }
                 }
             }
     }
@@ -208,11 +210,12 @@ pub async fn run_probe(
     }))
 }
 
-fn parse_gemini_logprobs(lpr: &Value, out: &mut Vec<TokenLogprobStep>) {
+fn parse_gemini_logprobs(lpr: &Value, out: &mut Vec<TokenLogprobStep>) -> bool {
     let Some(chosen) = lpr.get("chosenCandidates").and_then(|c| c.as_array()) else {
-        return;
+        return false;
     };
     let top_arr = lpr.get("topCandidates").and_then(|t| t.as_array());
+    let mut valid = top_arr.is_some_and(|arr|arr.len()==chosen.len());
 
     for (idx, item) in chosen.iter().enumerate() {
         let token = item
@@ -221,8 +224,10 @@ fn parse_gemini_logprobs(lpr: &Value, out: &mut Vec<TokenLogprobStep>) {
             .unwrap_or("")
             .to_string();
         let Some(logprob) = item.get("logProbability").and_then(|v| v.as_f64()) else {
+            valid=false;
             continue;
         };
+        valid &= !token.is_empty();
         let mut top_candidates = Vec::new();
         if let Some(tops) = top_arr
             .and_then(|a| a.get(idx))
@@ -236,17 +241,19 @@ fn parse_gemini_logprobs(lpr: &Value, out: &mut Vec<TokenLogprobStep>) {
                     .unwrap_or("")
                     .to_string();
                 if let Some(clp) = cand.get("logProbability").and_then(|v| v.as_f64()) {
+                    valid &= !ct.is_empty();
                     top_candidates.push(TokenCandidateProb {
                         token: ct,
                         logprob: clp,
                     });
-                }
+                } else {valid=false;}
             }
-        }
+        } else {valid=false;}
         out.push(TokenLogprobStep {
             token,
             logprob,
             top_candidates,
         });
     }
+    valid
 }

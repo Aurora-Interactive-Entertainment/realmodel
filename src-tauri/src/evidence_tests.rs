@@ -60,8 +60,8 @@ async fn reference_locked_budget_retries_without_changing_the_comparison_conditi
 fn deep_fixture()->(OfficialBaselineSummary,Vec<BaselineProbeRecord>,Vec<CanonicalTrace>) {
     let (mut summary,old,_)=crate::regression_tests::fixture();
     let records:Vec<_>=generate_probe_suite(AuditTier::Deep,true,derive_seed_bytes(Some("100条证据复现")).1).into_iter().map(|mut p| {
-        p.execution=old[0].probe.execution.clone();let mut t=crate::regression_tests::answer_for(&p);
-        if p.dimension==ProbeDimension::LogprobsDist {t.text="a".into();t.logprobs=vec![TokenLogprobStep {token:"a".into(),logprob:-0.2,top_candidates:vec![]}];}
+        p.execution=old[0].probe.execution.clone();let t=crate::regression_tests::answer_for(&p);
+        p.execution=t.diagnostics.request.plan.clone();
         BaselineProbeRecord {official_secondary:p.is_self_cal_anchor.then(||t.clone()),self_similarity:p.is_self_cal_anchor.then_some(1.0),probe:p,official_primary:t}
     }).collect();
     let traces=records.iter().map(|r|r.official_primary.clone()).collect();
@@ -106,7 +106,8 @@ async fn probability_snapshots_preserve_valid_deltas_and_reject_selected_malform
         let mut reference=trace.clone();reference.logprobs=vec![TokenLogprobStep {token:"a".into(),logprob:-0.2,top_candidates:vec![]}];
         reference.diagnostics.logprobs.as_mut().unwrap().malformed=false;
         let status=crate::evidence::pair_status(ProbeDimension::LogprobsDist,&reference,&trace);
-        assert_eq!(status,match mode {"malformed"=>crate::evidence::ScoringStatus::InvalidLogprobs,"empty_sources"=>crate::evidence::ScoringStatus::MissingLogprobs,_=>crate::evidence::ScoringStatus::Scored});
+        // 解析成功仍需验证单字母正文和候选分布。
+        assert_eq!(status,if mode=="empty_sources" {crate::evidence::ScoringStatus::MissingLogprobs} else {crate::evidence::ScoringStatus::InvalidLogprobs});
     }
 }
 
@@ -253,7 +254,7 @@ async fn fixed_reference_budget_cannot_be_silently_increased_during_request_plan
     let server=MockServer::start(|_|panic!("固定预算不足时不应发送请求")).await;
     let mut endpoint=server.endpoint(ProtocolType::OpenAiResponses);
     endpoint.options.sampling=SamplingPolicy {reasoning_mode:ReasoningMode::Enabled,initial_output_tokens:1024,max_output_tokens:4096,..Default::default()};
-    let mut probe=probe();let mut plan=ExecutionPlan::for_probe(&endpoint,&probe).unwrap();
+    let mut probe=generate_probe_suite(AuditTier::Quick,false,[0;32]).remove(0);let mut plan=ExecutionPlan::for_probe(&endpoint,&probe).unwrap();
     plan.output_tokens=1024;plan.budget_retry_mode=BudgetRetryMode::FixedReference;probe.execution=Some(plan);
     let trace=execute_probe_with_retry(&build_system_http_client(),&endpoint,&probe).await;
     assert!(trace.error.unwrap().contains("基准预算 1024"));assert!(server.requests.lock().unwrap().is_empty());
@@ -272,5 +273,113 @@ fn evidence_gate_counts_only_scorable_samples_and_keeps_history_honest() {
     assert_eq!(result.calibrated_similarity,99.0);assert_eq!(result.evidence_summary.scored,79);
     for rendered in [crate::export::render_markdown_report(&result),crate::export::render_standalone_html_report(&result)] {
         assert!(rendered.contains("79/100"));assert!(rendered.contains("历史统计未按当前规则重算"));assert!(!rendered.contains("99/100"));
+    }
+}
+
+#[test]
+fn d2_compares_probabilities_even_when_the_sampled_letters_differ() {
+    use crate::scoring::{compare_trace_pair,probability::distribution};
+    let (_,records,_)=crate::regression_tests::fixture();
+    let record=records.iter().find(|r|r.probe.dimension==ProbeDimension::LogprobsDist).unwrap();
+    let official=&record.official_primary;
+    let score=|t: &CanonicalTrace|compare_trace_pair(&record.probe,official,t);
+    let mut other=official.clone();
+    other.text="B".into();
+    other.logprobs[0].token="B".into();
+    other.logprobs[0].logprob=0.2f64.ln();
+    assert_eq!(score(&other).js_divergence,Some(0.0));
+    assert_eq!(score(&other).raw_similarity,1.0);
+    let mut opposite=official.clone();
+    let step=&mut opposite.logprobs[0];
+    step.logprob=0.2f64.ln();
+    step.top_candidates[0].logprob=step.logprob;
+    step.top_candidates[1].logprob=0.8f64.ln();
+    assert!((score(&opposite).js_divergence.unwrap()-0.278071905).abs()<1e-8);
+    assert!(score(&opposite).forensic_note.contains("比较 1 个位置"));
+    other.logprobs[0].top_candidates.remove(0);
+    assert!(distribution(&other).unwrap_err().contains("Top-K"));
+    assert_eq!(score(&other).js_divergence,None);
+    let mut mixed=official.clone();
+    mixed.thinking_text=Some("独立生成的推理".into());
+    assert!(distribution(&mixed).unwrap_err().contains("思考证据"));
+    mixed.thinking_text=None;
+    mixed.diagnostics.request.parameters["temperature"]=json!(0);
+    assert!(distribution(&mixed).unwrap_err().contains("固定温度"));
+    let mut mismatched=official.clone();
+    mismatched.text="B".into();
+    assert!(distribution(&mismatched).unwrap_err().contains("答案不一致"));
+}
+
+#[test]
+fn unstable_anchor_excludes_d2_on_generation_reload_and_export() {
+    let (mut summary,mut records,traces)=deep_fixture();
+    records.iter_mut().find(|r|r.probe.dimension==ProbeDimension::LogprobsDist).unwrap().self_similarity=Some(0.89);
+    summary.self_baselines=crate::scoring::compute_self_baselines(&records);
+    let mut result=report(&summary,&records,&traces);
+    for _ in 0..2 {
+        assert_eq!(result.evidence_summary.scored,82);
+        assert_eq!(result.evidence_summary.missing_calibration,18);
+        let d=result.dimension_scores.iter().find(|d|d.dimension==ProbeDimension::LogprobsDist).unwrap();
+        assert!(!d.active && d.weight_normalized==0.0 && d.probe_count==0);
+        assert!(d.status_note.contains("89.0%"));
+        assert!(result.probe_items.iter().filter(|p|p.dimension==d.dimension).all(|p|p.cluster_label=="unclassified"));
+        crate::evidence::annotate_report(&mut result);
+    }
+    assert!(!crate::export::render_json_report(&result).unwrap().contains("reliability_warning"));
+    result.scoring_revision=1;
+    let historical=result.calibrated_similarity;
+    crate::evidence::annotate_report(&mut result);
+    assert_eq!(result.calibrated_similarity,historical);
+    for text in [crate::export::render_json_report(&result).unwrap(),crate::export::render_markdown_report(&result),crate::export::render_standalone_html_report(&result)] {
+        assert!(text.contains("综合结论不可靠"));
+    }
+}
+
+#[tokio::test]
+async fn rejected_d2_controls_allow_other_dimensions_but_never_a_quick_verdict() {
+    use crate::test_support::{prompt, stream_response};
+    let seed="拒绝概率控制";
+    let suite=generate_probe_suite(AuditTier::Quick,false,derive_seed_bytes(Some(seed)).1);
+    let protocol=ProtocolType::OpenAiChat;
+    let target=crate::test_support::model_server(protocol,suite.clone(),false).await;
+    let official=MockServer::start(move |body| {
+        let input=prompt(&body);
+        let p=suite.iter().find(|p|p.user_prompt==input).unwrap();
+        if p.dimension==ProbeDimension::LogprobsDist {
+            assert_eq!(body["reasoning_effort"],"none");
+            assert_eq!(body["temperature"],1.0);
+            assert_eq!(body["logprobs"],true);
+            return MockResponse {status:400,body:"{}".into(),content_type:"application/json",delay_ms:0};
+        }
+        MockResponse::sse(stream_response(protocol,&crate::regression_tests::answer_for(p)))
+    }).await;
+    let db=TestDatabase::new();
+    let cancel=tokio_util::sync::CancellationToken::new();
+    let request=RecordBaselineOnlyRequest {baseline_name:"部分可测".into(),official:official.endpoint(protocol),tier:AuditTier::Quick,enable_vision:false,custom_seed:Some(seed.into())};
+    let (baseline,_)=crate::engine::record_official_baseline_flow(&request,&db.storage,&cancel,|_|{}).await.unwrap();
+    let request=StartAuditRequest {report_title:None,official:OfficialReferenceInput::SavedBaseline {baseline_id:baseline.id,strategy:BaselineReuseStrategy::SnapshotLock},suspect:target.endpoint(protocol),tier:AuditTier::Quick,enable_vision:false,force_full_run:true,custom_seed:None};
+    let r=crate::engine::execute_full_audit(request,&db.storage,&cancel,|_|{}).await.unwrap();
+    assert_eq!(r.evidence_summary.scored,14);
+    assert_eq!(r.evidence_summary.request_failed,4);
+    assert_eq!(r.verdict,VerdictLevel::Inconclusive);
+}
+
+#[tokio::test]
+async fn a_valid_answer_cannot_hide_malformed_probability_entries() {
+    for protocol in [ProtocolType::OpenAiChat, ProtocolType::GeminiNative] {
+        let server=MockServer::start(move |_| {
+            if protocol == ProtocolType::OpenAiChat {
+                return sse(vec![json!({"choices":[{"delta":{"content":"A"},"finish_reason":"stop",
+                    "logprobs":{"content":[{"token":"A","logprob":-0.7,"top_logprobs":[{"token":"A","logprob":-0.7},{"token":"B","logprob":-0.7}]},{"token":"extra","logprob":null}]}}]})]);
+            }
+            sse(vec![json!({"candidates":[{"content":{"parts":[{"text":"A"}]},"finishReason":"STOP","logprobsResult":{
+                "chosenCandidates":[{"token":"A","logProbability":-0.7}],
+                "topCandidates":[{"candidates":[{"token":"A","logProbability":-0.7},{"token":"B","logProbability":-0.7},{"token":"extra"}]}]}}]})])
+        }).await;
+        let t=execute_probe_with_retry(&build_system_http_client(),&server.endpoint(protocol),&probe()).await;
+        assert!(t.is_usable());
+        assert_eq!(t.text,"A");
+        assert!(t.diagnostics.logprobs.as_ref().unwrap().malformed);
+        assert!(crate::scoring::probability::distribution(&t).is_err());
     }
 }

@@ -41,7 +41,8 @@ fn logprobs_validate_probability_and_compare_aligned_prefix() {
     let valid = vec![TokenLogprobStep { token: "a".into(), logprob: 0.6f64.ln(),
         top_candidates: vec![TokenCandidateProb { token: "a".into(), logprob: 0.6f64.ln() }, TokenCandidateProb { token: "b".into(), logprob: 0.4f64.ln() }] }];
     assert!(verify_logprobs_authenticity(&valid));
-    assert_eq!(compute_logprobs_jsd_and_overlap(&valid,&valid), (0.0,1.0));
+    assert_eq!(probability::js_divergence([0.6,0.4,0.0],[0.6,0.4,0.0]),0.0);
+    assert_eq!(probability::js_divergence([1.0,0.0,0.0],[0.0,1.0,0.0]),1.0);
     let mut bad = valid.clone();
     bad[0].top_candidates[1].logprob = 0.8f64.ln();
     assert!(!verify_logprobs_authenticity(&bad));
@@ -61,6 +62,25 @@ fn cluster_items() -> Vec<ProbeComparisonItem> {
             raw_similarity:score,calibrated_similarity:score,js_divergence:None,cluster_label:String::new(),
             anomaly_tags:vec![],forensic_note:String::new(),official_trace:trace,suspect_trace:suspect }
     }).collect()
+}
+
+#[test]
+fn d2_requires_the_same_answer_position_and_three_stable_anchors() {
+    use crate::evidence::{pair_status, ScoringStatus};
+    let (_, mut records, _) = crate::regression_tests::fixture();
+    let dimension = ProbeDimension::LogprobsDist;
+    let record = records.iter().find(|r| r.probe.dimension == dimension).unwrap();
+    let reference = &record.official_primary;
+    let mut mixed = reference.clone();
+    mixed.logprobs.insert(0, TokenLogprobStep { token: "We".into(), logprob: 0.0, top_candidates: vec![] });
+    assert_ne!(pair_status(dimension, reference, &mixed), ScoringStatus::Scored);
+    let mut anchors = records.iter_mut().filter(|r| r.probe.dimension == dimension && r.probe.is_self_cal_anchor);
+    anchors.next().unwrap().self_similarity = Some(0.899);
+    assert_eq!(compute_self_baselines(&records).iter().find(|b| b.dimension == dimension).unwrap().usable_ceiling(), 0.0);
+    records.iter_mut().find(|r|r.probe.dimension==dimension).unwrap().self_similarity=Some(0.90);
+    assert!(compute_self_baselines(&records).iter().find(|b| b.dimension == dimension).unwrap().usable_ceiling()>0.0);
+    records.iter_mut().find(|r|r.probe.dimension==dimension).unwrap().official_secondary=None;
+    assert_eq!(compute_self_baselines(&records).iter().find(|b| b.dimension == dimension).unwrap().usable_ceiling(), 0.0);
 }
 
 #[test]

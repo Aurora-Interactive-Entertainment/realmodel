@@ -91,6 +91,7 @@ impl ExecutionPlan {
             else {ApiDialect::Auto};
         let mode=probe.execution.as_ref().map(|p|p.reasoning_mode).unwrap_or(policy.reasoning_mode);
         let reasoning_mode=match mode {
+            _ if probe.dimension == crate::models::ProbeDimension::LogprobsDist => ReasoningMode::Disabled,
             ReasoningMode::ProviderDefault if dialect==ApiDialect::DeepSeek || probe.thinking_budget.is_some()=>ReasoningMode::Enabled,
             ReasoningMode::ProviderDefault if endpoint.protocol==ProtocolType::AnthropicMessages=>ReasoningMode::Disabled,
             other=>other,

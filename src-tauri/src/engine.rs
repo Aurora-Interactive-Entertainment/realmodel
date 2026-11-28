@@ -3,7 +3,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::adapters::{build_system_http_client, execute_probe_with_retry, mask_endpoint_host};
 use crate::models::{
-    AuditProgressEvent, AuditReport, BaselineProbeRecord,
+    AuditProgressEvent, AuditReport, BaselineProbeRecord, DimensionSelfBaseline,
     CanonicalProbeRequest, CanonicalTrace, EphemeralEndpointConfig, OfficialBaselineSummary,
     OfficialReferenceInput, RecordBaselineOnlyRequest, StartAuditRequest,
 };
@@ -73,11 +73,11 @@ where
     )
     .await?;
 
-    let err_count = primary_traces.iter().filter(|t| !t.is_usable()).count();
+    let mut invalid = probes.iter().zip(&primary_traces).filter(|(p,t)| !crate::baseline::can_record(p,t));
+    let first_invalid = invalid.next();
+    let err_count = usize::from(first_invalid.is_some()) + invalid.count();
     if err_count > 0 {
-        let first_err = primary_traces
-            .iter()
-            .find_map(|t| t.error.clone())
+        let first_err = first_invalid.and_then(|(_,t)|t.error.clone())
             .unwrap_or_else(|| "未知错误".to_string());
         return Err(format!(
             "官方基准存在无效采样（{}/{}），未保存不完整基准。首条错误：{}。请检查配置后重新采集。",
@@ -119,8 +119,8 @@ where
     )
     .await?;
 
-    if secondary_traces.iter().any(|t| !t.is_usable()) {
-        let reason=secondary_traces.iter().find_map(|t|t.error.as_deref()).unwrap_or("没有有效响应");
+    if let Some((_,trace))=anchor_probes.iter().zip(&secondary_traces).find(|(p,t)| !crate::baseline::can_record(p,t)) {
+        let reason=trace.error.as_deref().unwrap_or("没有有效响应");
         return Err(format!("自洽校准采样失败，未保存基准：{reason}"));
     }
     let mut sec_iter = secondary_traces.into_iter();
@@ -138,7 +138,7 @@ where
 
         if probe.is_self_cal_anchor {
             let sec = sec_iter.next();
-            if sec.as_ref().is_some_and(|s|!crate::diagnostics::comparable(&prim,s)) {
+            if sec.as_ref().is_some_and(|s|s.is_usable() && prim.is_usable() && !crate::diagnostics::comparable(&prim,s)) {
                 return Err("两次官方采样的预算或思考参数不同，未保存不可比较的基准；请提高首次预算并重新采集".into());
             }
             let self_sim = sec
@@ -403,7 +403,7 @@ fn check_stage2_circuit_breaker(
             .self_baselines
             .iter()
             .find(|b| b.dimension == rec.probe.dimension)
-            .map(|b| b.mean_self_sim)
+            .map(DimensionSelfBaseline::usable_ceiling)
             .unwrap_or(0.0);
         if self_ceil <= 0.0 { continue; }
         cal_scores.push((d.raw_similarity / self_ceil).clamp(0.0, 1.0) * 100.0);

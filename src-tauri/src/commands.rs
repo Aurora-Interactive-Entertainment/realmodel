@@ -204,7 +204,7 @@ pub async fn export_report_dialog(
         "json" => (
             "json",
             "JSON 原始取证包",
-            serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?,
+            crate::export::render_json_report(&report).map_err(|e| e.to_string())?,
         ),
         other => return Err(format!("不支持的导出格式: {}", other)),
     };

@@ -126,7 +126,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
       await new Promise<void>((resolve) =>
         requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
       );
-      const footerSummary = `${report.suspect_label} vs 参考 ${report.official_model_id} · ${formatReportScore(report)} (${vStyle.label})`;
+      const footerSummary = `${report.suspect_label} vs 参考 ${report.official_model_id} · ${legacy?"旧版报告 · D2 不可靠":`${formatReportScore(report)} (${vStyle.label})`}`;
       const pages = await captureElementToA4PdfPages(
         captureRef.current,
         report.report_title,
@@ -244,7 +244,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
                 <span
                   className={`px-3 py-1 rounded-full text-xs font-bold border ${vStyle.bgClass}`}
                 >
-                  {legacy?"历史统计结果":vStyle.label}
+                  {legacy?"旧版报告 · D2 不可靠":vStyle.label}
                 </span>
                 <span className="text-xs text-slate-400 font-mono">
                   {TIER_META[report.tier].title} · 种子 #{report.seed_hex} ·{" "}

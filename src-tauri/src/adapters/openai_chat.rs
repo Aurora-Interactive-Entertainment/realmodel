@@ -97,7 +97,7 @@ pub async fn run_probe(
         req = req.bearer_auth(endpoint.api_key.0.trim());
     }
 
-    let (resp,diagnostics)=transport::send(req,&body,&plan).await?;
+    let (resp,mut diagnostics)=transport::send(req,&body,&plan).await?;
 
     let content_type = resp
         .headers()
@@ -109,6 +109,7 @@ pub async fn run_probe(
     // Non-SSE fallback (pseudo-stream or plain JSON response)
     if !content_type.contains("event-stream") && content_type.contains("json") {
         let raw_json=transport::read_json(resp,&diagnostics).await?;
+        flag_malformed(raw_json.pointer("/choices/0/logprobs/content").unwrap_or(&Value::Null), &mut diagnostics);
         let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
         return Ok(transport::json_trace(parse_non_stream_chat_json(&raw_json, elapsed_ms),diagnostics,&raw_json,started));
     }
@@ -201,6 +202,7 @@ pub async fn run_probe(
                     {
                         parse_openai_logprobs(lp_arr, &mut logprobs_out);
                     }
+                    flag_malformed(&choice["logprobs"]["content"], &mut stream.diagnostics);
                 }
             }
     }
@@ -381,4 +383,15 @@ pub(super) fn parse_openai_logprobs(lp_arr: &[Value], out: &mut Vec<TokenLogprob
             top_candidates,
         });
     }
+}
+
+/// 原始帧损坏时保留诊断，避免跳过坏条目后凑成看似完整的答案分布。
+pub(super) fn malformed_logprobs(value: &Value) -> bool {
+    let valid = |v: &Value| v["token"].as_str().is_some_and(|s|!s.is_empty()) && v["logprob"].is_number();
+    !value.is_null() && value.as_array().is_none_or(|steps|steps.iter().any(|v|!valid(v)
+        || !v["top_logprobs"].is_null() && v["top_logprobs"].as_array().is_none_or(|a|a.iter().any(|c|!valid(c)))))
+}
+
+fn flag_malformed(value: &Value, diagnostics: &mut crate::diagnostics::TraceDiagnostics) {
+    if malformed_logprobs(value) { diagnostics.logprobs.get_or_insert_with(Default::default).malformed=true; }
 }

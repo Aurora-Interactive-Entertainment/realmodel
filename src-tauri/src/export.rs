@@ -8,12 +8,21 @@ fn esc_html(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+const LEGACY_WARNING: &str = "历史统计未按当前规则重算。旧版 D2 的答案概率对齐与官方重复性未经验证，其分数及受其影响的综合结论不可靠。请重新采集官方基准并测试待测端。";
+
+pub fn render_json_report(report: &AuditReport) -> serde_json::Result<String> {
+    if !legacy_statistics(report) { return serde_json::to_string_pretty(report); }
+    let mut archive = serde_json::to_value(report)?;
+    archive["reliability_warning"] = LEGACY_WARNING.into();
+    serde_json::to_string_pretty(&archive)
+}
+
 pub fn render_markdown_report(r: &AuditReport) -> String {
     let mut md = String::new();
     md.push_str(&format!("# RealModel 大模型同源验真报告：{}\n\n", r.report_title));
     md.push_str(&format!("- **生成时间**：`{}`\n", r.created_at));
     md.push_str(&format!("- **评分证据范围**：{}\n",r.evidence_summary.description()));
-    if legacy_statistics(r) {md.push_str("\n> 历史统计未按当前规则重算；证据计数已重新核验，原有分数为生成时的历史结果。\n\n");}
+    if legacy_statistics(r) {md.push_str(&format!("\n> {LEGACY_WARNING}\n\n"));}
     md.push_str(&format!("- **测试档位**：`{}` (随机种子 `{}`)\n", r.tier.display_name(), r.seed_hex));
     md.push_str(&format!(
         "- **官方参照基准**：`{}`（模型 `{}` · `{}`）\n",
@@ -414,10 +423,10 @@ function filterCards(mode, btn) {{
         tier = esc_html(r.tier.display_name()),
         seed = esc_html(&r.seed_hex),
         accent = accent,
-        badge = if legacy_statistics(r) {"历史统计结果".into()} else {esc_html(r.verdict.badge_text())},
+        badge = if legacy_statistics(r) {"旧版报告 · D2 不可靠".into()} else {esc_html(r.verdict.badge_text())},
         evidence_summary=esc_html(&r.evidence_summary.description()),
         count_label=if legacy_statistics(r) {"原采样数"} else {"可评分数"},
-        statistics_note=if legacy_statistics(r) {"历史统计未按当前规则重算；证据计数已重新核验，原有分数为生成时的历史结果。"} else {"仅可评分样本进入本次总分、置信区间及聚类。"},
+        statistics_note=if legacy_statistics(r) {LEGACY_WARNING} else {"仅可评分样本进入本次总分、置信区间及聚类。"},
         off_model = esc_html(&r.official_model_id),
         off_proto = esc_html(r.official_protocol.display_name()),
         sus_label = esc_html(&r.suspect_label),

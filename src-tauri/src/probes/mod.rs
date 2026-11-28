@@ -275,12 +275,18 @@ pub fn generate_probe_suite(
 
     // D2: Logprobs Distributional Divergence (JSD & Authenticity Check)
     for i in 0..d2_n {
-        let is_anchor = i < 3;
+        let is_anchor = i < crate::scoring::probability::ANCHORS;
         let noun = *TECH_NOUNS.choose(&mut rng).unwrap();
         let seed_num = rng.gen_range(17..89);
+        let choices = [
+            ("latency", "throughput"), ("batching", "immediate dispatch"),
+            ("fairness", "locality"), ("retry", "backpressure"),
+            ("memory efficiency", "CPU efficiency"), ("prefetch", "lazy loading"),
+        ];
+        let (mut a, mut b) = choices[i % choices.len()];
+        if rng.gen_bool(0.5) { std::mem::swap(&mut a, &mut b); }
         let prompt = format!(
-            "Continue the following technical specification in 2 concise sentences starting immediately with an active verb (context tag #{seed_num}, component `{noun}`):\n\
-            \"When `{noun}` experiences contention across {seed_num} worker threads, the scheduler\"",
+            "Case {}: {noun} handles {seed_num} concurrent workers. Which design priority would you choose? A: {a}. B: {b}. Reply with exactly one uppercase letter, A or B, without whitespace or explanation.", i + 1
         );
         probes.push(CanonicalProbeRequest {
             probe_id: format!("S2-D2-LOGP-{:02}", i + 1),
@@ -292,7 +298,7 @@ pub fn generate_probe_suite(
             system_prompt: None,
             user_prompt: prompt,
             image_png_base64: None,
-            temperature: 0.0,
+            temperature: crate::scoring::probability::TEMPERATURE,
             max_tokens: 96,
             request_logprobs: true,
             thinking_budget: None,

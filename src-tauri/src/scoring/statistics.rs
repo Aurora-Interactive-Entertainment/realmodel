@@ -64,35 +64,6 @@ pub fn verify_logprobs_authenticity(steps: &[TokenLogprobStep]) -> bool {
     true
 }
 
-pub fn compute_logprobs_jsd_and_overlap(off: &[TokenLogprobStep], sus: &[TokenLogprobStep]) -> (f64, f64) {
-    const MAX_PREFIX_STEPS: usize = 24;
-    let mut total = (0.0, 0.0, 0usize);
-    for (o, s) in off.iter().zip(sus).take(MAX_PREFIX_STEPS) {
-        let distribution = |step: &TokenLogprobStep| -> HashMap<String, f64> {
-            if step.top_candidates.is_empty() { HashMap::from([(step.token.clone(), step.logprob.exp())]) }
-            else { step.top_candidates.iter().map(|c| (c.token.clone(), c.logprob.exp())).collect() }
-        };
-        let (po, ps) = (distribution(o), distribution(s));
-        let keys: HashSet<_> = po.keys().chain(ps.keys()).collect();
-        let overlap = po.keys().filter(|k| ps.contains_key(*k)).count() as f64 / keys.len().max(1) as f64;
-        let term = |p: f64, q: f64| {
-            let m = (p + q) / 2.0;
-            if m == 0.0 { 0.0 } else {
-                (if p > 0.0 { p * (p / m).ln() } else { 0.0 }) / 2.0
-                    + (if q > 0.0 { q * (q / m).ln() } else { 0.0 }) / 2.0
-            }
-        };
-        let mut divergence = keys.iter().map(|k| term(*po.get(*k).unwrap_or(&0.0), *ps.get(*k).unwrap_or(&0.0))).sum::<f64>();
-        divergence += term((1.0 - po.values().sum::<f64>()).max(0.0), (1.0 - ps.values().sum::<f64>()).max(0.0));
-        total.0 += (divergence / std::f64::consts::LN_2).clamp(0.0, 1.0);
-        total.1 += overlap;
-        total.2 += 1;
-        // 首个生成 token 不同之后，条件前缀已不同，不能再比较后续分布。
-        if o.token != s.token { break; }
-    }
-    if total.2 == 0 { (1.0, 0.0) } else { (total.0 / total.2 as f64, total.1 / total.2 as f64) }
-}
-
 pub fn compute_tokenizer_regression(pairs: &[(u32, u32)]) -> Option<TokenizerRegressionStats> {
     const MIN_PAIRS: usize = 4;
     const SLOPE_TOLERANCE: f64 = 0.085;
@@ -114,22 +85,22 @@ pub fn compute_tokenizer_regression(pairs: &[(u32, u32)]) -> Option<TokenizerReg
 
 pub fn compute_self_baselines(records: &[BaselineProbeRecord]) -> Vec<DimensionSelfBaseline> {
     ProbeDimension::all().into_iter().map(|dimension| {
-        let values: Vec<_> = records.iter().filter(|r| r.probe.dimension == dimension)
+        let values: Vec<_> = records.iter().filter(|r| r.probe.dimension == dimension && r.probe.is_self_cal_anchor)
             .filter(|r|r.official_secondary.as_ref().is_some_and(|s|crate::evidence::pair_status(dimension,&r.official_primary,s)==crate::evidence::ScoringStatus::Scored))
             .filter_map(|r| r.self_similarity).filter(|v| v.is_finite() && (0.0..=1.0).contains(v)).collect();
         let mean = values.iter().sum::<f64>() / values.len().max(1) as f64;
         let variance = values.iter().map(|v| (v-mean).powi(2)).sum::<f64>() / values.len().max(1) as f64;
-        DimensionSelfBaseline { dimension, mean_self_sim: mean, std_self_sim: variance.sqrt(), sample_count: values.len() }
+        DimensionSelfBaseline { dimension, mean_self_sim: mean, std_self_sim: variance.sqrt(), sample_count: values.len(), min_self_sim:values.into_iter().reduce(f64::min) }
     }).collect()
 }
 
 pub(super) fn aggregate_scores(items: &[&ProbeComparisonItem], ceilings: &HashMap<ProbeDimension, f64>) -> (Vec<DimensionScore>, f64, f64, Option<TokenizerRegressionStats>) {
-    let pairs: Vec<_> = items.iter().filter(|p| p.dimension == ProbeDimension::TokenizerWrapper && crate::evidence::is_scorable(p))
+    let pairs: Vec<_> = items.iter().filter(|p| p.dimension == ProbeDimension::TokenizerWrapper)
         .filter_map(|p| p.official_trace.usage.input_tokens.zip(p.suspect_trace.usage.input_tokens))
         .filter(|(a,b)| *a > 0 && *b > 0).collect();
     let regression = compute_tokenizer_regression(&pairs);
     let mut dimensions: Vec<_> = ProbeDimension::all().into_iter().map(|dimension| {
-        let selected: Vec<_> = items.iter().filter(|p| p.dimension == dimension && crate::evidence::is_scorable(p)).collect();
+        let selected: Vec<_> = items.iter().filter(|p| p.dimension == dimension).collect();
         let baseline = ceilings.get(&dimension).copied().unwrap_or(0.0);
         let active = !selected.is_empty() && baseline > 0.0;
         let raw = selected.iter().map(|p| p.raw_similarity).sum::<f64>() / selected.len().max(1) as f64;
@@ -167,8 +138,9 @@ pub(super) fn confidence_interval(items: &[&ProbeComparisonItem], records: &[Bas
         let mut sample = Vec::with_capacity(items.len());
         let mut sampled_ceilings = ceilings.clone();
         for dimension in ProbeDimension::all() {
-            let group: Vec<_> = items.iter().copied().filter(|p| p.dimension == dimension && crate::evidence::is_scorable(p)).collect();
+            let group: Vec<_> = items.iter().copied().filter(|p| p.dimension == dimension).collect();
             for _ in 0..group.len() { sample.push(group[rng.gen_range(0..group.len())]); }
+            if dimension == ProbeDimension::LogprobsDist { continue; }
             let anchors: Vec<_> = records.iter().filter(|r| r.probe.dimension == dimension)
                 .filter(|r|r.official_secondary.as_ref().is_some_and(|s|crate::evidence::pair_status(dimension,&r.official_primary,s)==crate::evidence::ScoringStatus::Scored))
                 .filter_map(|r| r.self_similarity).collect();

@@ -192,7 +192,7 @@ it("历史报告支持搜索、横评、取消选择、打开和删除错误反�
 });
 
 it("历史评分版本不能与当前报告混排",()=>{
-  render(<ReportsHistoryView reports={[reportItem({id:"old",scoring_revision:0}),reportItem({id:"new",scoring_revision:1})]} onOpenReport={vi.fn()} onDeleteReport={vi.fn()}/>);
+  render(<ReportsHistoryView reports={[reportItem({id:"old",scoring_revision:1}),reportItem({id:"new"})]} onOpenReport={vi.fn()} onDeleteReport={vi.fn()}/>);
   for(const checkbox of screen.getAllByRole("checkbox"))fireEvent.click(checkbox);
   expect(screen.getByText(/所选报告包含旧评分版本/)).toBeTruthy();
   expect(screen.queryByText(/多提供商横向同源排榜对比/)).toBeNull();

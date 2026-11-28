@@ -1,6 +1,7 @@
 pub mod gmm;
+pub mod probability;
 mod statistics;
-pub use statistics::{compute_logprobs_jsd_and_overlap, compute_self_baselines, compute_tokenizer_regression, stylometric_similarity, verify_logprobs_authenticity};
+pub use statistics::{compute_self_baselines, compute_tokenizer_regression, stylometric_similarity, verify_logprobs_authenticity};
 use statistics::{aggregate_scores, confidence_interval, token_jaccard};
 
 use std::collections::HashMap;
@@ -96,8 +97,8 @@ pub fn compare_trace_pair(
             if !suspect.logprobs.is_empty() && !verify_logprobs_authenticity(&suspect.logprobs) {
                 anomaly_tags.push("FAKE_LOGPROBS".to_string());
                 return PairScoreDetail {
-                    raw_similarity: 0.05,
-                    js_divergence: Some(1.0),
+                    raw_similarity: 0.0,
+                    js_divergence: None,
                     logprobs_fabricated: true,
                     anomaly_tags,
                     forensic_note: "待测端概率数据不满足有效分布约束，需核查上游或协议转换".to_string(),
@@ -105,24 +106,17 @@ pub fn compare_trace_pair(
                 };
             }
 
-            if !official.logprobs.is_empty() && !suspect.logprobs.is_empty() {
-                let (jsd_norm, top_overlap) =
-                    compute_logprobs_jsd_and_overlap(&official.logprobs, &suspect.logprobs);
-                let dist_sim = (1.0 - jsd_norm.sqrt()).clamp(0.0, 1.0);
-                let text_sim = stylometric_similarity(&official.text, &suspect.text);
-                let sim = (0.55 * dist_sim + 0.25 * top_overlap + 0.20 * text_sim).clamp(0.0, 1.0);
-                if jsd_norm > 0.22 {
-                    anomaly_tags.push("HIGH_LOGPROBS_DRIFT".to_string());
-                }
+            if let (Ok(p), Ok(q)) = (probability::distribution(official), probability::distribution(suspect)) {
+                let jsd_norm = probability::js_divergence(p, q);
+                let sim = 1.0 - jsd_norm.sqrt();
                 PairScoreDetail {
                     raw_similarity: sim,
                     js_divergence: Some(jsd_norm),
                     logprobs_fabricated: false,
                     anomaly_tags,
                     forensic_note: format!(
-                        "归一化 JS 散度 = {:.4}，Top-K 候选重合率 = {:.1}%",
-                        jsd_norm,
-                        top_overlap * 100.0
+                        "比较 1 个位置（答案首 token），JS 散度 {jsd_norm:.4}。A / B / 其他的概率：官方 {:.2}% / {:.2}% / {:.2}%，待测 {:.2}% / {:.2}% / {:.2}%。",
+                        p[0]*100.0, p[1]*100.0, p[2]*100.0, q[0]*100.0, q[1]*100.0, q[2]*100.0
                     ),
                     middle_context_dropped: false,
                 }
@@ -132,7 +126,7 @@ pub fn compare_trace_pair(
                     js_divergence: None,
                     logprobs_fabricated: false,
                     anomaly_tags,
-                    forensic_note: "至少一端未返回原生 Logprobs，该探针不参与评分、置信区间或聚类；仅凭归一化结果不能判断上游是否支持该能力".to_string(),
+                    forensic_note: "未取得同一答案位置上的完整概率证据。".into(),
                     middle_context_dropped: false,
                 }
             }
@@ -599,7 +593,7 @@ pub fn build_full_audit_report(
     let self_map: HashMap<ProbeDimension, f64> = baseline
         .self_baselines
         .iter()
-        .map(|b| (b.dimension, b.mean_self_sim.clamp(0.0, 1.0)))
+        .map(|b| (b.dimension, b.usable_ceiling()))
         .collect();
 
     let mut probe_items: Vec<ProbeComparisonItem> = Vec::new();
@@ -681,7 +675,14 @@ pub fn build_full_audit_report(
 
     let evidence_summary=crate::evidence::EvidenceSummary::from_items(&probe_items);
     let valid_items: Vec<_> = probe_items.iter().filter(|p| crate::evidence::is_scorable(p)).collect();
-    let (dimension_scores, calibrated_total, raw_total, tokenizer_regression) = aggregate_scores(&valid_items, &self_map);
+    let (mut dimension_scores, calibrated_total, raw_total, tokenizer_regression) = aggregate_scores(&valid_items, &self_map);
+    if let (Some(d),Some(b))=(dimension_scores.iter_mut().find(|d| d.dimension==ProbeDimension::LogprobsDist),
+        baseline.self_baselines.iter().find(|b| b.dimension==ProbeDimension::LogprobsDist)) {
+        d.official_self_baseline=b.mean_self_sim*100.0;
+        d.status_note=format!("官方有效锚点 {} 个，最低重复相似度 {}；{}。", b.sample_count,
+            b.min_self_sim.map_or_else(||"未取得".into(),|v|format!("{:.1}%",v*100.0)),
+            if b.usable_ceiling()==0.0 {"未通过重复性校准，D2 未评分"} else if !d.active {"已通过校准，待测对照证据不足"} else {"通过校准，按首 token 概率相似度计分"});
+    }
     let (ci_95_low, ci_95_high) = confidence_interval(&valid_items, records, &self_map);
 
     // Evaluate Hard-Veto Red Lines
@@ -737,10 +738,9 @@ pub fn build_full_audit_report(
     }
 
     if any_fake_logprobs {
-        hard_species_veto = true;
         red_lines.push(RedLineAlert {
             code: "FABRICATED_LOGPROBS".to_string(),
-            severity: "critical".to_string(),
+            severity: "warning".to_string(),
             title: "Logprobs 概率数据不合法".to_string(),
             evidence: "候选概率总和越界、存在重复候选或选中 token 的概率不一致，需核查上游与协议转换。".to_string(),
         });

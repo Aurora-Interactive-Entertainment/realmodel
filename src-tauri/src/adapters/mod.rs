@@ -199,7 +199,7 @@ pub async fn execute_probe_with_retry(
                 && (plan.budget_retry_mode==BudgetRetryMode::FixedReference || plan.grow()) {
                 budget_retries+=1;continue;
             }
-            if invalid_params && !plan.omit_optional {plan.omit_optional=true;continue;}
+            if invalid_params && !plan.omit_optional && probe.dimension != crate::models::ProbeDimension::LogprobsDist {plan.omit_optional=true;continue;}
             if endpoint.protocol==ProtocolType::OpenAiChat && plan.dialect==ApiDialect::OpenAi
                 && (invalid_params || kind==Some(FailureKind::ParameterMismatch) && trace.usage.output_tokens.is_some_and(|n|n>plan.output_tokens)) {
                 plan.dialect=ApiDialect::LegacyChat;continue;

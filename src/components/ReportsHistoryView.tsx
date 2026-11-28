@@ -172,7 +172,8 @@ export const ReportsHistoryView: React.FC<ReportsHistoryViewProps> = ({
       ) : (
         <div className="space-y-3">
           {filtered.map((item) => {
-            const vs = getVerdictStyle(item.verdict);
+            const legacy = item.scoring_revision !== SCORING_REVISION;
+            const vs = getVerdictStyle(legacy ? "inconclusive" : item.verdict);
             const checked = selectedIds.includes(item.id);
             return (
               <div
@@ -192,7 +193,7 @@ export const ReportsHistoryView: React.FC<ReportsHistoryViewProps> = ({
                       <span
                         className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${vs.bgClass}`}
                       >
-                        {vs.label}
+                        {legacy?"旧版报告 · D2 不可靠":vs.label}
                       </span>
                       <h3 className="text-sm font-bold text-slate-100 truncate">
                         {item.report_title}
@@ -213,7 +214,7 @@ export const ReportsHistoryView: React.FC<ReportsHistoryViewProps> = ({
                 </div>
 
                 <div className="flex items-center gap-4 shrink-0">
-                  {item.dilution_rate > 0 && (
+                  {!legacy && item.dilution_rate > 0 && (
                     <div className="text-right">
                       <div className="text-[11px] text-orange-400 font-semibold">
                         疑似掺水 {(item.dilution_rate * 100).toFixed(0)}%

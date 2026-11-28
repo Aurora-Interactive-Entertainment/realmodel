@@ -2,7 +2,7 @@ import React from "react";
 import type {AuditReport,ScoringStatus} from "../types";
 import {normalizeReportEvidence,SCORING_REVISION} from "../lib/reportPresentation";
 
-const REASONS:Record<Exclude<ScoringStatus,"scored">,string>={parameter_mismatch:"采样条件不一致",request_failed:"请求未完成",empty_response:"回答为空",missing_logprobs:"缺少概率数据",invalid_logprobs:"概率数据不合法",missing_calibration:"缺少自洽校准"};
+const REASONS:Record<Exclude<ScoringStatus,"scored">,string>={parameter_mismatch:"采样条件不一致",request_failed:"请求未完成",empty_response:"回答为空",missing_logprobs:"缺少概率数据",invalid_logprobs:"概率证据不可比",missing_calibration:"缺少有效自洽校准"};
 
 export function EvidenceSummaryPanel({report}:{report:AuditReport}) {
   const summary=report.evidence_summary??normalizeReportEvidence(report).evidence_summary!;
@@ -16,6 +16,6 @@ export function EvidenceSummaryPanel({report}:{report:AuditReport}) {
     <div className="flex flex-wrap gap-2 text-xs text-amber-200">
       {(Object.keys(REASONS) as Array<keyof typeof REASONS>).filter(key=>summary[key]>0).map(key=><span key={key} className="rounded-lg border border-amber-500/20 bg-amber-500/5 px-3 py-1.5">{REASONS[key]}：{summary[key]} 条</span>)}
     </div>
-    <p className="text-xs leading-relaxed text-slate-400">{legacy?"历史统计未按当前规则重算：上方计数已按保存的证据重新核验，原有分数仍是生成时结果。缺失的概率数据无法离线补齐，可复用官方基准重新测试待测端。":"仅可评分样本进入总分、置信区间和聚类；请求完成不代表满足评分条件。"}</p>
+    <p className="text-xs leading-relaxed text-slate-400">{legacy?"历史统计未按当前规则重算。旧版 D2 未验证答案概率对齐和官方重复性，其分数及受其影响的综合结论不可靠。请重新采集官方基准并测试待测端。":"仅可评分样本进入总分、置信区间和聚类；请求完成不代表满足评分条件。"}</p>
   </section>;
 }

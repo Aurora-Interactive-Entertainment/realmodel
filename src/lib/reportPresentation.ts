@@ -1,6 +1,6 @@
 import type {AuditReport,CanonicalTrace,EvidenceSummary,ProbeComparisonItem,ScoringStatus} from "../types";
 
-export const SCORING_REVISION=1;
+export const SCORING_REVISION=2;
 
 export const LOW_SIMILARITY_THRESHOLD=82;
 const COMPLETED_REASONS=new Set(["stop","end_turn","tool_calls","function_call","stop_sequence","completed","STOP"]);
@@ -45,6 +45,7 @@ export function normalizeReportEvidence(report:AuditReport):AuditReport {
   const summary:EvidenceSummary={total:report.probe_items.length,scored:0,request_failed:0,parameter_mismatch:0,empty_response:0,missing_logprobs:0,invalid_logprobs:0,missing_calibration:0};
   const items=report.probe_items.map(item=>{
     let status=scoringStatus(item);
+    if ((report.scoring_revision??0)<SCORING_REVISION && item.dimension==="logprobs_dist" && status==="scored") status="invalid_logprobs";
     if(status==="scored"&&!item.scoring_status&&!(report.dimension_scores.find(d=>d.dimension===item.dimension)?.official_self_baseline))status="missing_calibration";
     summary[status]++;
     return {...item,scoring_status:status};
@@ -58,7 +59,7 @@ export function visibleReportAlerts(report:AuditReport) {
 
 export function comparisonPresentation(item:ProbeComparisonItem):{label:string;tone:"error"|"difference"|"neutral"} {
   const status=scoringStatus(item);
-  if(status!=="scored")return {label:{parameter_mismatch:"采样条件不一致，未评分",request_failed:"采样未完成，无法比较",empty_response:"没有有效回答，未评分",missing_logprobs:"概率证据不足，未评分",invalid_logprobs:"概率数据不合法，未评分",missing_calibration:"缺少有效自洽校准，未评分"}[status],tone:status==="request_failed"?"error":"neutral"};
+  if(status!=="scored")return {label:{parameter_mismatch:"采样条件不一致，未评分",request_failed:"采样未完成，无法比较",empty_response:"没有有效回答，未评分",missing_logprobs:"概率证据不足，未评分",invalid_logprobs:"概率证据不可比，未评分",missing_calibration:"缺少有效自洽校准，未评分"}[status],tone:status==="request_failed"?"error":"neutral"};
   if(item.anomaly_tags.includes("TIE_BREAKER_DIVERGED"))return {label:"选择偏好不同",tone:"difference"};
   return item.anomaly_tags.length||item.calibrated_similarity<LOW_SIMILARITY_THRESHOLD
     ?{label:"回答存在差异",tone:"difference"}:{label:"未标记明显差异",tone:"neutral"};
