@@ -67,9 +67,14 @@ cargo coverage --manifest-path src-tauri/Cargo.toml
 # 使用已安装的 Edge 从本地静态文件验证界面、PNG 与原生 PDF，不启动开发服务
 npm run test:visual
 
-# 生产安装包构建
-npm run tauri build
+# Windows x64 安装包（构建机需 PowerShell 7 和 Inno Setup 7）
+winget install --id JRSoftware.InnoSetup.7 -e --scope user
+npm run package:windows
+# 在未安装 RealModel 的测试账户验证安装、覆盖安装与卸载
+npm run test:installer
 ```
+
+安装程序默认生成在 `src-tauri/target/installer/`，应用安装在当前用户目录。首次打包会下载微软签名的 WebView2 引导程序，目标电脑缺少运行时时需要联网补装。卸载保留本地基准和报告。
 
 前端覆盖率门禁检查行、语句、分支和函数均不低于 80%；覆盖全部业务 TS/TSX，排除测试代码、纯类型与启动入口。Rust 门禁检查业务行、区域和函数均不低于 80%，并要求每个业务源文件的行覆盖率不低于 80%；排除测试代码、程序入口与原生对话框命令边界。业务校验、探测引擎、适配器、评分、存储和导出均纳入统计。
 

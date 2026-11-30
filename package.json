@@ -7,6 +7,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "package:windows": "tauri build --no-bundle --target x86_64-pc-windows-msvc -- --locked && pwsh -NoProfile -File packaging/windows/compile.ps1",
+    "test:installer": "pwsh -NoProfile -File packaging/windows/test-install.ps1",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "test:visual": "vite build --config vite.visual.config.ts && node src/test/visual-runner.mjs && cargo test --manifest-path src-tauri/Cargo.toml --locked pdf_browser_roundtrip -- --ignored",
