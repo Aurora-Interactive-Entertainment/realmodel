@@ -76,6 +76,10 @@ npm run test:installer
 
 安装程序默认生成在 `src-tauri/target/installer/`，应用安装在当前用户目录。首次打包会下载微软签名的 WebView2 引导程序，目标电脑缺少运行时时需要联网补装。卸载保留本地基准和报告。
 
+在 GitHub 的 **Releases → Publish release** 发布正式版或预发行版后，Actions 会从该标签对应的提交打包。标签使用 `v1.2.3` 或 `v1.2.3-rc.1` 格式（可省略 `v`），安装包版本自动取自标签。Windows x64 生成 Inno 安装程序，macOS 生成同时支持 Intel 和 Apple Silicon 的通用 DMG，Linux x64 和 ARM64 各生成 DEB、RPM、AppImage。全部构建通过后，八个安装包会作为附件加入该 Release。构建失败可在 Actions 重跑。
+
+在 **Actions → 发布桌面安装包 → Run workflow** 可用同一流程试打包；此方式仅将安装包保存在该次运行的 Artifacts 中。目前未配置 Windows 代码签名或 macOS Developer ID 签名、公证。
+
 前端覆盖率门禁检查行、语句、分支和函数均不低于 80%；覆盖全部业务 TS/TSX，排除测试代码、纯类型与启动入口。Rust 门禁检查业务行、区域和函数均不低于 80%，并要求每个业务源文件的行覆盖率不低于 80%；排除测试代码、程序入口与原生对话框命令边界。业务校验、探测引擎、适配器、评分、存储和导出均纳入统计。
 
 前端覆盖率报告位于 `coverage/index.html`，Rust 报告位于 `src-tauri/target/llvm-cov/html/index.html`。GitHub Actions 使用相同检查。自动测试采用本地可控接口，不消耗真实模型 Token。
