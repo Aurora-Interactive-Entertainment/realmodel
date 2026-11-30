@@ -22,6 +22,7 @@ AllowNoIcons=yes
 DisableProgramGroupPage=yes
 DisableWelcomePage=no
 WizardStyle=modern
+WizardSizePercent=124,100
 Compression=lzma2
 SolidCompression=yes
 
@@ -47,6 +48,8 @@ begin
   Result := RegQueryStringValue(Root, RuntimeKey, 'pv', Version) and
             StrToVersion(Version, Packed) and (Packed > 0);
 end;
+
+#include "editorial.iss"
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
