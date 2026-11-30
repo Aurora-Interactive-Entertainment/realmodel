@@ -70,7 +70,7 @@ npm run test:visual
 # Windows x64 安装包（构建机需 PowerShell 7 和 Inno Setup 7）
 winget install --id JRSoftware.InnoSetup.7 -e --scope user
 npm run package:windows
-# 在未安装 RealModel 的测试账户验证安装、覆盖安装与卸载
+# 验收机需 Python 3，在未安装 RealModel 的测试账户验证窗体、安装、覆盖安装与卸载
 npm run test:installer
 ```
 

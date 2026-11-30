@@ -9,6 +9,7 @@ var
   BeginButton: TBitmapButton;
   Percentage: TNewStaticText;
   Track, Fill: TPanel;
+  NativeCancelLeft: Integer;
 
 function Rule(Host: TWinControl; X, Y, W, H: Integer; Shade: TColor): TPanel;
 begin
@@ -74,11 +75,14 @@ begin
   Result.Center := True;
 end;
 
+#include "window.iss"
+
 procedure InitializeWizard;
 var
   Page: TNewNotebookPage;
   Margin, Split, RightX, ButtonWidth, Mid, W: Integer;
 begin
+  if not WizardSilent then BuildWindowBar;
   Page := WizardForm.WelcomePage;
   Margin := ScaleX(24);
   W := Page.ClientWidth;
@@ -119,14 +123,25 @@ begin
   WizardForm.FinishedHeadingLabel.SetBounds(Margin, ScaleY(165), W, ScaleY(45));
   WizardForm.FinishedHeadingLabel.Font.Size := 17;
   WizardForm.FinishedLabel.SetBounds(Margin, ScaleY(220), W, ScaleY(60));
+  if not WizardSilent then begin
+    NativeCancelLeft := WizardForm.CancelButton.Left;
+    DragCallback := CreateCallback(@DragMessage);
+    EnableDragging(WizardForm);
+  end;
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
   WizardForm.Bevel.Visible := CurPageID <> wpWelcome;
+  if not WizardSilent then begin
+    WizardForm.CancelButton.Left := NativeCancelLeft;
+    WizardForm.CancelButton.TabStop := CurPageID <> wpWelcome;
+    CloseAction.Enabled := WizardForm.CancelButton.CanFocus or (CurPageID = wpFinished);
+  end;
   if (CurPageID = wpWelcome) and not WizardSilent then begin
     WizardForm.NextButton.Hide;
-    WizardForm.CancelButton.Hide;
+    // Inno 用原生取消按钮的 CanFocus 决定能否退出，保留它的状态和快捷键。
+    WizardForm.CancelButton.Left := -WizardForm.CancelButton.Width;
     if BeginButton.CanFocus then WizardForm.ActiveControl := BeginButton;
   end;
   if CurPageID = wpInstalling then begin

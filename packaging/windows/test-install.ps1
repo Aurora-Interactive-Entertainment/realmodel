@@ -9,6 +9,8 @@ $setup = Join-Path $target "installer/RealModel-$version-windows-x64.exe"
 $payload = Join-Path $target 'x86_64-pc-windows-msvc/release/realmodel.exe'
 $sandbox = Join-Path ([IO.Path]::GetTempPath()) ("RealModel-test-" + [Guid]::NewGuid())
 $uninstall = Join-Path $sandbox 'unins000.exe'
+python "$PSScriptRoot/test-window.py" $setup
+if ($LASTEXITCODE -ne 0) { throw '安装窗体交互验收失败' }
 function Run([string]$exe, [string]$arguments) {
     $p = Start-Process -FilePath $exe -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
     if ($p.ExitCode -ne 0) { throw "$exe 退出码 $($p.ExitCode)" }
