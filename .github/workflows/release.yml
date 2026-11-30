@@ -110,6 +110,9 @@ jobs:
             [[ ${#files[@]} == 1 && -s "${files[0]}" ]] || { echo "::error::缺少或重复的 $PLATFORM .$ext 安装包"; exit 1; }
             cp "${files[0]}" "packages/RealModel-$APP_VERSION-$PLATFORM.$ext"
           done
+          if [[ "$PLATFORM" == macos-universal ]]; then
+            tar -C "src-tauri/target/$TARGET/release/bundle/macos" -czf "packages/RealModel-$APP_VERSION-macos-universal.app.tar.gz" RealModel.app
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: installer-${{ matrix.platform }}
@@ -118,23 +121,56 @@ jobs:
           compression-level: 0
 
   publish:
-    name: 上传到本次 Release
-    if: github.event_name == 'release'
+    name: 签名验签及发布更新清单
+    if: github.event_name == 'release' || github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: installer-*
           path: packages
           merge-multiple: true
+      - name: 准备更新签名工具
+        run: |
+          npm ci --ignore-scripts
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends minisign
+      - name: 绑定版本签名并使用客户端公钥验签
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.version }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
+        run: |
+          version=$(node packaging/release.mjs "$RELEASE_TAG" | jq -r .version)
+          jq -r .plugins.updater.pubkey src-tauri/tauri.conf.json | base64 -d > "$RUNNER_TEMP/public.key"
+          for file in packages/*; do
+            [[ "$file" != *.dmg ]] || continue
+            node_modules/.bin/tauri signer sign --app-version "$version" "$file"
+            base64 -d "$file.sig" > "$RUNNER_TEMP/update.minisig"
+            minisign -Vm "$file" -p "$RUNNER_TEMP/public.key" -x "$RUNNER_TEMP/update.minisig"
+          done
+          node packaging/update-feed.mjs "${RELEASE_TAG:-v$version}" "$GITHUB_REPOSITORY" packages
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: verified-update-feed
+          path: packages/latest.json
       - name: 上传已验证的安装包
+        if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
           RELEASE_ID: ${{ github.event.release.id }}
         run: |
           test "$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .id)" = "$RELEASE_ID"
-          gh release upload "$TAG" packages/* --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$TAG" packages/*.exe packages/*.dmg packages/*.AppImage packages/*.rpm packages/*.deb packages/*.app.tar.gz --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$TAG" packages/latest.json --repo "$GITHUB_REPOSITORY" --clobber

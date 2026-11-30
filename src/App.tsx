@@ -20,6 +20,7 @@ import { LiveMonitorModal } from "./components/LiveMonitorModal";
 import { ReportDetailView } from "./components/ReportDetailView";
 import { BaselinesManagerView } from "./components/BaselinesManagerView";
 import { ReportsHistoryView } from "./components/ReportsHistoryView";
+import { AppUpdate } from "./components/AppUpdate";
 
 type NavTab = "wizard" | "reports" | "baselines" | "report_detail";
 
@@ -153,9 +154,7 @@ export const App: React.FC = () => {
                 <span className="text-base font-black tracking-tight text-white">
                   RealModel
                 </span>
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
-                  v0.1 · Tauri v2 Native
-                </span>
+                <AppUpdate busy={isRunning}/>
               </div>
               <p className="text-[11px] text-slate-400">
                 大模型同源验真与官方自洽校准相似度取证系统

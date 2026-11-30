@@ -20,6 +20,40 @@ pub struct AppState {
     pub tasks: crate::tasks::TaskManager,
 }
 
+type UpdatePayload = (tauri_plugin_updater::Update, Vec<u8>);
+pub type UpdateCache = tokio::sync::Mutex<Option<crate::updates::PendingUpdate<UpdatePayload>>>;
+
+fn install_update((update, bytes): &UpdatePayload) -> Result<(), String> {
+    update.install(bytes).map_err(|e| format!("安装更新失败：{e}"))
+}
+
+#[tauri::command]
+pub async fn prepare_app_update(app: AppHandle, state: State<'_,AppState>, cache: State<'_,UpdateCache>) -> Result<Option<String>,String> {
+    use tauri_plugin_updater::UpdaterExt;
+    use std::time::Duration;
+    if cfg!(debug_assertions) || state.tasks.is_busy()? { return Ok(None); }
+    let mut slot = cache.lock().await;
+    if slot.is_none() {
+        let updater = app.updater_builder().timeout(Duration::from_secs(20))
+            .version_comparator(|current, release| release.version.pre.is_empty() && release.version > current)
+            .restart_after_install(false).build().map_err(|e| e.to_string())?;
+        let Some(mut update) = updater.check().await.map_err(|e| format!("检查更新失败：{e}"))? else { return Ok(None); };
+        if state.tasks.is_busy()? { return Ok(None); }
+        // 下载超时独立于轻量清单请求；插件依据内置公钥验证签名和版本。
+        update.timeout = Some(Duration::from_secs(600));
+        let bytes = update.download(|_,_| {}, || {}).await.map_err(|e| format!("下载或验证更新失败：{e}"))?;
+        *slot = Some(crate::updates::PendingUpdate::Downloaded(update.version.clone(), (update, bytes)));
+    }
+    // Windows 运行安装包时会退出应用，因此等待用户确认重启再交接。
+    slot.as_mut().expect("已缓存更新").prepare(&state.tasks, !cfg!(windows), install_update)
+}
+
+#[tauri::command]
+pub async fn restart_for_update(app: AppHandle, state: State<'_,AppState>, cache: State<'_,UpdateCache>) -> Result<(),String> {
+    let mut slot = cache.lock().await;
+    slot.as_mut().ok_or("没有已准备好的更新")?.restart(&state.tasks, install_update, || app.restart())
+}
+
 fn sanitize_filename(name: &str) -> String {
     name.chars()
         .map(|c| {

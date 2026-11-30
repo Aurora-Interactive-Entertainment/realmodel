@@ -80,6 +80,10 @@ npm run test:installer
 
 在 **Actions → 发布桌面安装包 → Run workflow** 可用同一流程试打包；此方式仅将安装包保存在该次运行的 Artifacts 中。目前未配置 Windows 代码签名或 macOS Developer ID 签名、公证。
 
+从 v0.1.1 起，正式客户端启动和空闲时会检查 GitHub 最新正式版，运行期间每六小时再次检查。下载的更新须通过内置公钥和目标版本验签。macOS、Linux 在任务空闲时安装，用户点击提示后重启；Windows 在用户确认重启后交由 Inno 安装并重新打开应用。Linux 根据当前安装格式匹配 AppImage、DEB 或 RPM，系统包更新可能要求管理员授权。v0.1.0 用户需要手动安装一次新客户端。
+
+发布流程从仓库 Secret `TAURI_SIGNING_PRIVATE_KEY` 读取更新私钥，先校验每个更新包，再发布包含签名的 `latest.json`。私钥需要安全备份，后续版本应沿用同一公钥。macOS 的自动更新使用通用 `.app.tar.gz`，手动安装仍使用 DMG。
+
 前端覆盖率门禁检查行、语句、分支和函数均不低于 80%；覆盖全部业务 TS/TSX，排除测试代码、纯类型与启动入口。Rust 门禁检查业务行、区域和函数均不低于 80%，并要求每个业务源文件的行覆盖率不低于 80%；排除测试代码、程序入口与原生对话框命令边界。业务校验、探测引擎、适配器、评分、存储和导出均纳入统计。
 
 前端覆盖率报告位于 `coverage/index.html`，Rust 报告位于 `src-tauri/target/llvm-cov/html/index.html`。GitHub Actions 使用相同检查。自动测试采用本地可控接口，不消耗真实模型 Token。

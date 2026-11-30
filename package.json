@@ -1,7 +1,7 @@
 {
   "name": "realmodel",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "RealModel - LLM Authenticity & Official Similarity Verification Suite",
   "type": "module",
   "scripts": {
@@ -16,7 +16,7 @@
     "tauri": "tauri"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.2.0",
+    "@tauri-apps/api": "2.13.0",
     "clsx": "^2.1.1",
     "echarts": "^6.1.0",
     "html-to-image": "^1.11.13",
@@ -27,7 +27,7 @@
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.0.6",
-    "@tauri-apps/cli": "^2.2.0",
+    "@tauri-apps/cli": "2.13.0",
     "@testing-library/react": "^16.3.3",
     "@types/react": "^19.0.8",
     "@types/react-dom": "^19.0.3",

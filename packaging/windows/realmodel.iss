@@ -37,7 +37,19 @@ Source: "{#Bootstrap}"; Flags: dontcopy noencryption
 [Icons]
 Name: "{group}\RealModel"; Filename: "{app}\realmodel.exe"
 
+[Run]
+Filename: "{app}\realmodel.exe"; Flags: nowait runasoriginaluser; Check: IsUpdateRestart
+
 [Code]
+function IsUpdateRestart: Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+    if CompareText(ParamStr(I), '/REALMODELUPDATE') = 0 then begin Result := True; Exit; end;
+end;
+
 const
   RuntimeKey = 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
 

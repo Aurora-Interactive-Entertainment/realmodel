@@ -8,6 +8,9 @@ pub mod scoring;
 pub mod storage;
 pub mod baseline;
 pub mod tasks;
+mod updates;
+#[cfg(test)]
+mod update_tests;
 pub mod execution;
 pub mod diagnostics;
 pub mod reporting;
@@ -40,6 +43,8 @@ use crate::storage::AppStorage;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(commands::UpdateCache::default())
         .setup(|app| {
             let app_data_dir = app
                 .path()
@@ -55,6 +60,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::prepare_app_update,
+            commands::restart_for_update,
             commands::test_connection,
             commands::start_audit,
             commands::record_official_baseline,
