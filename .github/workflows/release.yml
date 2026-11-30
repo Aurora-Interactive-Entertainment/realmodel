@@ -30,7 +30,7 @@ jobs:
           - platform: macos-universal
             os: macos-15
             target: universal-apple-darwin
-            options: --bundles dmg
+            options: --bundles app,dmg
             formats: dmg
           - platform: linux-x64
             os: ubuntu-22.04
