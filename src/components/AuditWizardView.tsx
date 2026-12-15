@@ -866,6 +866,10 @@ export const AuditWizardView: React.FC<AuditWizardViewProps> = ({
               <span>强制跑满全阶段（关闭高消耗项省流熔断）</span>
             </label>
 
+            <p className="basis-full text-xs leading-relaxed text-slate-400">
+              总体及各计划维度均需达到 80% 才能裁决。仅在检出双峰时自动复测同题，最多追加 6 次待测请求，可能产生额外费用。
+            </p>
+
             {refMode === "live_endpoint" && (
               <div className="inline-flex items-center gap-2">
                 <span className="text-slate-400">私有种子:</span>

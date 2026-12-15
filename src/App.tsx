@@ -157,7 +157,7 @@ export const App: React.FC = () => {
                 <AppUpdate busy={isRunning}/>
               </div>
               <p className="text-[11px] text-slate-400">
-                大模型同源验真与官方自洽校准相似度取证系统
+                大模型行为对比与任务正确率评测
               </p>
             </div>
           </div>

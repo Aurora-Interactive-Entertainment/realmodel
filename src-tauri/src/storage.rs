@@ -273,6 +273,7 @@ impl AppStorage {
             let js = r.map_err(|e| e.to_string())?;
             if let Ok(rep) = serde_json::from_str::<AuditReport>(&js) {
                 items.push(AuditReportListItem {
+                    comparison_key:crate::evidence::comparison_key(&rep),
                     scoring_revision:rep.scoring_revision,
                     id: rep.id,
                     report_title: rep.report_title,

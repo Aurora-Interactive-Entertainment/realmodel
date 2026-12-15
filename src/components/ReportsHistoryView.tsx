@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import {SCORING_REVISION} from "../lib/reportPresentation";
+import {SCORING_REVISION,historyLabel} from "../lib/reportPresentation";
 import {
   BarChart3,
   ExternalLink,
@@ -52,7 +52,10 @@ export const ReportsHistoryView: React.FC<ReportsHistoryViewProps> = ({
       prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
     );
   };
-  const comparableSelection=comparedItems.every(item=>item.scoring_revision===SCORING_REVISION);
+  const legacySelection=comparedItems.some(item=>item.scoring_revision!==SCORING_REVISION);
+  const comparableSelection=!legacySelection&&comparedItems.every(item=>
+    item.verdict!=="inconclusive" && !!item.comparison_key &&
+    item.comparison_key===comparedItems[0].comparison_key && item.tier===comparedItems[0].tier);
 
   return (
     <div className="space-y-5">
@@ -81,7 +84,7 @@ export const ReportsHistoryView: React.FC<ReportsHistoryViewProps> = ({
 
       {/* Multi-Provider Side-by-Side Comparison Leaderboard */}
       {comparedItems.length>=2&&!comparableSelection&&<div role="status" className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-200">
-        所选报告包含旧评分版本，不能与当前规则直接排榜。可查看各自的历史报告。
+        {legacySelection?"所选报告包含旧评分版本，不能与当前规则直接排榜。":"仅可对比同一基准、同一档位、探针与有效证据范围相同且已完成裁决的报告。"}
         <button onClick={()=>setSelectedIds([])} className="ml-3 underline cursor-pointer">清空勾选</button>
       </div>}
       {comparedItems.length >= 2 && comparableSelection && (
@@ -89,7 +92,7 @@ export const ReportsHistoryView: React.FC<ReportsHistoryViewProps> = ({
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-bold text-indigo-300 flex items-center gap-2">
               <BarChart3 className="w-4 h-4" />
-              多提供商横向同源排榜对比（已选 {comparedItems.length} 家）
+              同基准行为分对比（已选 {comparedItems.length} 家）
             </h3>
             <button
               onClick={() => setSelectedIds([])}
@@ -104,9 +107,9 @@ export const ReportsHistoryView: React.FC<ReportsHistoryViewProps> = ({
                 <tr className="border-b border-slate-800 text-slate-400">
                   <th className="py-2 pr-3">待测渠道</th>
                   <th className="py-2 px-3">对照官方模型</th>
-                  <th className="py-2 px-3">校准同源相似度</th>
+                  <th className="py-2 px-3">综合行为分</th>
                   <th className="py-2 px-3">95% 置信区间</th>
-                  <th className="py-2 px-3">估算掺水率</th>
+                  <th className="py-2 px-3">低分簇占比</th>
                   <th className="py-2 px-3">红线告警</th>
                   <th className="py-2 pl-3">定性裁决</th>
                 </tr>
@@ -193,7 +196,7 @@ export const ReportsHistoryView: React.FC<ReportsHistoryViewProps> = ({
                       <span
                         className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${vs.bgClass}`}
                       >
-                        {legacy?"旧版报告 · D2 不可靠":vs.label}
+                        {legacy?historyLabel(item.scoring_revision):vs.label}
                       </span>
                       <h3 className="text-sm font-bold text-slate-100 truncate">
                         {item.report_title}
@@ -217,7 +220,7 @@ export const ReportsHistoryView: React.FC<ReportsHistoryViewProps> = ({
                   {!legacy && item.dilution_rate > 0 && (
                     <div className="text-right">
                       <div className="text-[11px] text-orange-400 font-semibold">
-                        疑似掺水 {(item.dilution_rate * 100).toFixed(0)}%
+                        低分簇 {(item.dilution_rate * 100).toFixed(0)}%
                       </div>
                     </div>
                   )}

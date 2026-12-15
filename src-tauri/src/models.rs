@@ -81,23 +81,13 @@ impl ProbeDimension {
         match self {
             ProbeDimension::LexicalStyle => "词法与微习惯指纹",
             ProbeDimension::LogprobsDist => "概率分布散度 (Logprobs)",
-            ProbeDimension::TokenizerWrapper => "分词、协议与套壳嗅探",
-            ProbeDimension::ThinkingChain => "思考链 (Thinking) 验真",
-            ProbeDimension::CapabilityTool => "能力断崖与原生工具",
-            ProbeDimension::LongContextVision => "长上下文截断与视觉",
+            ProbeDimension::TokenizerWrapper => "字符、计数与指令遵循",
+            ProbeDimension::ThinkingChain => "多步推理正确性",
+            ProbeDimension::CapabilityTool => "状态追踪与原生工具",
+            ProbeDimension::LongContextVision => "长文本检索与视觉",
         }
     }
 
-    pub fn default_weight(&self) -> f64 {
-        match self {
-            ProbeDimension::LexicalStyle => 0.22,
-            ProbeDimension::LogprobsDist => 0.18,
-            ProbeDimension::TokenizerWrapper => 0.18,
-            ProbeDimension::ThinkingChain => 0.14,
-            ProbeDimension::CapabilityTool => 0.16,
-            ProbeDimension::LongContextVision => 0.12,
-        }
-    }
 }
 
 /// Ephemeral secret wrapper: never serialized to disk or logs, wiped from RAM on Drop.
@@ -308,12 +298,12 @@ pub struct DimensionSelfBaseline {
 }
 
 impl DimensionSelfBaseline {
-    pub fn usable_ceiling(&self) -> f64 {
+    pub fn calibration_ready(&self) -> bool {
         use crate::scoring::probability::{ANCHORS, MIN_REPEATABILITY};
         if self.dimension == ProbeDimension::LogprobsDist {
             // D2 重复性仅决定准入，不用小分母放大待测分数。
-            if self.sample_count == ANCHORS && self.min_self_sim.is_some_and(|v| v >= MIN_REPEATABILITY) {1.0} else {0.0}
-        } else {self.mean_self_sim.clamp(0.0, 1.0)}
+            self.sample_count == ANCHORS && self.min_self_sim.is_some_and(|v| v >= MIN_REPEATABILITY)
+        } else {self.sample_count>0}
     }
 }
 
@@ -408,6 +398,10 @@ pub struct DilutionAnalysis {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DimensionScore {
+    #[serde(default)]
+    pub planned_count: usize,
+    #[serde(default)]
+    pub tasks: Vec<TaskScore>,
     pub dimension: ProbeDimension,
     pub code: String,
     pub title: String,
@@ -421,7 +415,31 @@ pub struct DimensionScore {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskScore {
+    pub name: String,
+    pub planned: usize,
+    pub scored: usize,
+    pub similarity: Option<f64>,
+    pub official_correct: Option<usize>,
+    pub suspect_correct: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RepeatCheck {
+    pub probe_id: String,
+    pub trace: CanonicalTrace,
+    pub similarity: Option<f64>,
+    pub crossed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProbeComparisonItem {
+    #[serde(default)]
+    pub task: String,
+    #[serde(default)]
+    pub official_correct: Option<bool>,
+    #[serde(default)]
+    pub suspect_correct: Option<bool>,
     #[serde(default)]
     pub scoring_status:Option<crate::evidence::ScoringStatus>,
     #[serde(default)]
@@ -435,7 +453,7 @@ pub struct ProbeComparisonItem {
     pub raw_similarity: f64,        // 0..100
     pub calibrated_similarity: f64, // 0..100
     pub js_divergence: Option<f64>,
-    pub cluster_label: String,      // "authentic_like" | "degraded_cluster" | "outlier"
+    pub cluster_label: String,      // 未分类、已观测或双峰中的高低分簇
     pub anomaly_tags: Vec<String>,
     pub forensic_note: String,
     pub official_trace: CanonicalTrace,
@@ -444,6 +462,8 @@ pub struct ProbeComparisonItem {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditReport {
+    #[serde(default)]
+    pub repeat_checks: Vec<RepeatCheck>,
     #[serde(default)]
     pub scoring_revision:u32,
     #[serde(default)]
@@ -479,6 +499,8 @@ pub struct AuditReport {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditReportListItem {
+    #[serde(default)]
+    pub comparison_key: Option<String>,
     #[serde(default)]
     pub scoring_revision:u32,
     pub id: String,

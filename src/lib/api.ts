@@ -107,12 +107,12 @@ export const TIER_META: Record<
   },
   standard: {
     title: "Standard 标准验真",
-    subtitle: "约 46 条全六维探针 · 含长上下文深水区与 ≥15% 掺水聚类",
+    subtitle: "46 条探针 · 覆盖六个维度，含长文本检索",
     badge: "推荐默认",
   },
   deep: {
     title: "Deep 深度取证",
-    subtitle: "约 96 条高密度采样 · 窄置信区间，抓拍低比特量化与隐蔽掺水",
+    subtitle: "96 条探针 · 增加各维样本，可选 4 条视觉计数题",
     badge: "高精度取证",
   },
 };

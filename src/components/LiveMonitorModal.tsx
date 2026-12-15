@@ -38,7 +38,7 @@ export const LiveMonitorModal: React.FC<LiveMonitorModalProps> = ({
       case "early_stopped":
         return "省流停止 · 前序差异较大，已跳过长文本探针";
       case "scoring":
-        return "阶段 D · OLS 分词回归、Bootstrap 置信区间与 GMM 掺水聚类";
+        return "阶段 D · 证据覆盖、行为分与样本分布";
       default:
         return "正在初始化探测任务...";
     }
@@ -68,8 +68,8 @@ export const LiveMonitorModal: React.FC<LiveMonitorModalProps> = ({
           {/* Funnel Stage Pills */}
           <div className="grid grid-cols-3 gap-2.5 text-xs">
             {[
-              { s: 1, name: "Stage 1 快筛", desc: "词法微习惯 + 分词/套壳嗅探" },
-              { s: 2, name: "Stage 2 核验", desc: "Logprobs + 思考链 + 能力断崖" },
+              { s: 1, name: "Stage 1 快筛", desc: "表达风格、字符与指令" },
+              { s: 2, name: "Stage 2 核验", desc: "答案概率、推理与工具调用" },
               { s: 3, name: "Stage 3 深水区", desc: "长上下文截断 + 多模态网格" },
             ].map((st) => {
               const active = (latestEvent?.stage ?? 1) === st.s;
@@ -111,7 +111,7 @@ export const LiveMonitorModal: React.FC<LiveMonitorModalProps> = ({
             <div className="flex justify-between items-center text-[11px] text-slate-400 mt-2">
               <span className="inline-flex items-center gap-1">
                 <Activity className="w-3.5 h-3.5 text-sky-400" />
-                并发限流保护已启用 (4 路流式微秒级计时)
+                最多 4 路并发 · 记录客户端响应批次时间
               </span>
               <span className="font-mono">
                 累计估算消耗: {(latestEvent?.est_tokens_used ?? 0).toLocaleString()} Tokens

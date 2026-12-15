@@ -28,6 +28,10 @@ function VisualQa() {
       view==="evidence"||view==="legacy"?<ReportDetailView report={evidenceReport(view==="legacy")} onBack={()=>{}}/>:
       view==="baselines"?<BaselinesManagerView baselines={[baseline({id:"old",name:"旧版基准保留",probe_revision:2}),baseline()]} onRefresh={async()=>{}} onSelectForAudit={()=>{}} onRecordOfficialOnly={async()=>{}}/>:
     <ReportDetailView report={report({ report_title: "回归验收 · 中文报告与图表", verdict_summary: "有效探针范围内的行为对比。该观测不能单独证明模型身份或权重精度。",
+      dimension_scores:report().dimension_scores.map(d=>({...d,planned_count:4,tasks:d.code==="D5"?[
+        {name:"状态追踪",scored:2,planned:2,official_correct:2,suspect_correct:1,similarity:50},
+        {name:"原生工具",scored:2,planned:2,official_correct:2,suspect_correct:2,similarity:100}]:[]})),
+      repeat_checks:[{probe_id:"p2",trace:trace(),crossed:true,similarity:96}],
       probe_items: Array.from({length:12},(_,index) => probe({probe_id:`p${index+1}`,title:`中文响应与工具证据 ${index+1}`,calibrated_similarity:65+index*2,
         official_trace:trace({text:"这是用于检查中文换行、分页边界和字体显示的完整响应内容。".repeat(10)}),
         suspect_trace:index===0?diagnosticTrace:trace({text:"待测响应应当与官方参考逐项比较，并保留必要的上下文和参数。".repeat(10)})})) })} onBack={() => {}} />}

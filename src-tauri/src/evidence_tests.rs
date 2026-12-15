@@ -74,6 +74,127 @@ fn report(summary:&OfficialBaselineSummary,records:&[BaselineProbeRecord],traces
 }
 
 #[test]
+fn counterexamples_cannot_inflate_the_verdict() {
+    let (mut summary,mut records,mut traces)=deep_fixture();
+    for (i,r) in records.iter_mut().enumerate() {
+        r.official_primary.usage.input_tokens=Some((i as u32+1)*100);
+        traces[i].usage.input_tokens=r.official_primary.usage.input_tokens;
+    }
+    let original=report(&summary,&records,&traces);
+    assert_eq!(original.verdict,VerdictLevel::Authentic);
+    let mut meter=traces.clone();
+    for t in &mut meter {t.usage.input_tokens=t.usage.input_tokens.map(|v|v*11/10);}
+    let changed=report(&summary,&records,&meter);
+    assert_eq!(changed.verdict,original.verdict);
+    assert_eq!(changed.calibrated_similarity,original.calibrated_similarity);
+    assert!(changed.red_line_alerts.iter().any(|a|a.code=="TOKENIZER_MISMATCH"));
+    let mut wrong=traces.clone();
+    for (r,t) in records.iter().zip(&mut wrong) {
+        if r.probe.dimension==ProbeDimension::ThinkingChain {t.text.push('0');}
+    }
+    let failure=report(&summary,&records,&wrong);
+    assert_eq!(failure.dimension_scores[3].calibrated_similarity,0.0);
+    assert_ne!(failure.verdict,VerdictLevel::Authentic);
+    for (r,t) in records.iter().zip(&mut traces) {
+        if r.probe.dimension==ProbeDimension::LexicalStyle {t.text="changed".into();}
+    }
+    summary.self_baselines[0].mean_self_sim=0.25;
+    let noisy=report(&summary,&records,&traces);
+    assert_eq!(noisy.dimension_scores[0].raw_similarity,noisy.dimension_scores[0].calibrated_similarity);
+    assert!(noisy.dimension_scores[0].calibrated_similarity<100.0);
+}
+
+#[test]
+fn diagnostic_only_changes_do_not_move_scores_and_shared_failures_are_visible() {
+    let (s,records,mut traces)=deep_fixture();
+    let baseline=report(&s,&records,&traces);
+    for (r,t) in records.iter().zip(&mut traces) {
+        if r.probe.dimension==ProbeDimension::ThinkingChain {
+            t.thinking_text=Some("协议摘要".into());
+            t.has_native_thinking_block=true;
+        }
+    }
+    let visible=report(&s,&records,&traces);
+    assert_eq!(baseline.calibrated_similarity,visible.calibrated_similarity);
+    assert_eq!(visible.verdict,VerdictLevel::Authentic);
+    assert!(visible.red_line_alerts.iter().any(|a|a.code=="NATIVE_THINKING_MISSING"));
+    let mut records=records;
+    for (r,t) in records.iter_mut().zip(&mut traces) {
+        if r.probe.image_png_base64.is_some() {
+            t.text.push('0');
+            r.official_primary.text.clone_from(&t.text);
+        }
+    }
+    let result=report(&s,&records,&traces);
+    let task=result.dimension_scores[5].tasks.iter().find(|t|t.name=="视觉计数").unwrap();
+    assert_eq!((task.official_correct,task.suspect_correct,task.similarity),(Some(0),Some(0),Some(0.0)));
+    assert_ne!(result.verdict,VerdictLevel::Authentic);
+    assert_eq!(result.evidence_summary.scored,100);
+    for text in [crate::export::render_markdown_report(&result),crate::export::render_standalone_html_report(&result)] {
+        assert!(text.contains("官方正确 0/4，待测正确 0/4"));
+    }
+}
+
+#[test]
+fn coverage_includes_exactly_eighty_percent_but_not_a_missing_task() {
+    let (s,records,mut traces)=deep_fixture();
+    let mut unavailable=0;
+    for (r,t) in records.iter().zip(&mut traces) {
+        if matches!(r.probe.rubric,ProbeRubric::CapabilityExact{..}) && unavailable<4 {
+            t.error=Some("超时".into());
+            unavailable+=1;
+        }
+    }
+    let result=report(&s,&records,&traces);
+    assert_eq!(result.dimension_scores[4].probe_count,16);
+    assert!(result.dimension_scores[4].active);
+    assert_eq!(result.verdict,VerdictLevel::Authentic);
+    let (mut s,mut plan,mut traces)=deep_fixture();
+    let mut keep=3;
+    for (r,t) in plan.iter_mut().zip(&mut traces) {
+        if r.probe.image_png_base64.is_some() {
+            if keep>0 {r.probe.dimension=ProbeDimension::LexicalStyle;keep-=1;}
+            else {t.error=Some("缺少视觉证据".into());}
+        }
+    }
+    s.self_baselines=crate::scoring::compute_self_baselines(&plan);
+    let partial=report(&s,&plan,&traces);
+    assert_eq!(partial.verdict,VerdictLevel::Inconclusive);
+}
+
+#[test]
+fn counterexamples_require_eighty_percent_in_every_planned_dimension() {
+    let (s,records,traces)=deep_fixture();
+    for remaining in [0,1,14,15,18] {
+        let mut partial=traces.clone();
+        for (_,t) in records.iter().zip(&mut partial).filter(|(r,_)|r.probe.request_logprobs).skip(remaining) {
+            t.logprobs.clear();
+        }
+        let mut result=report(&s,&records,&partial);
+        crate::evidence::annotate_report(&mut result);
+        assert_eq!(result.evidence_summary.scored,82+remaining);
+        assert_eq!(result.verdict==VerdictLevel::Inconclusive,remaining<15);
+        assert_eq!(result.dimension_scores[1].active,remaining>=15);
+        if remaining<15 {
+            assert_eq!((result.calibrated_similarity,result.ci_95_high),(0.0,0.0));
+            let json:Value=serde_json::from_str(&crate::export::render_json_report(&result).unwrap()).unwrap();
+            for field in ["calibrated_similarity","raw_similarity","ci_95_low","ci_95_high"] {
+                assert_eq!(json.get(field),Some(&Value::Null));
+            }
+            assert_eq!(json["dimension_scores"][1]["probe_count"],remaining);
+            assert!(result.probe_items.iter().filter(|p|p.dimension==ProbeDimension::LogprobsDist).all(|p|p.cluster_label=="unclassified"));
+        }
+    }
+    let mut partial=traces.clone();
+    for (r,t) in records.iter().zip(&mut partial) {
+        if r.probe.dimension==ProbeDimension::CapabilityTool {t.error=Some("超时".into());}
+    }
+    let result=report(&s,&records,&partial);
+    assert_eq!(result.evidence_summary.scored,80);
+    assert_eq!(result.verdict,VerdictLevel::Inconclusive);
+}
+
+#[test]
 fn missing_probability_samples_do_not_enter_dimensions_or_clusters() {
     let (summary,records,mut traces)=deep_fixture();
     for (record,trace) in records.iter().zip(&mut traces) {if record.probe.dimension==ProbeDimension::LogprobsDist {trace.logprobs.clear();}}
@@ -217,14 +338,14 @@ fn evidence_statuses_cover_invalid_data_missing_calibration_and_specific_mismatc
     let (summary,records,traces)=deep_fixture();let mut r=report(&summary,&records,&traces);
     let item=&mut r.probe_items[0];
     item.suspect_trace.diagnostics.request.plan.as_mut().unwrap().output_tokens=16384;
-    evidence::assign_status(item,1.0);
+    evidence::assign_status(item,true);
     assert_eq!(item.scoring_status,Some(ScoringStatus::ParameterMismatch));
     assert!(item.scoring_note.as_ref().unwrap().contains("官方 8192，待测 16384"));
     item.suspect_trace=item.official_trace.clone();item.suspect_trace.text.clear();item.suspect_trace.tool_calls.clear();
-    evidence::assign_status(item,1.0);assert_eq!(item.scoring_status,Some(ScoringStatus::EmptyResponse));
-    item.suspect_trace=item.official_trace.clone();evidence::assign_status(item,0.0);assert_eq!(item.scoring_status,Some(ScoringStatus::MissingCalibration));
+    evidence::assign_status(item,true);assert_eq!(item.scoring_status,Some(ScoringStatus::EmptyResponse));
+    item.suspect_trace=item.official_trace.clone();evidence::assign_status(item,false);assert_eq!(item.scoring_status,Some(ScoringStatus::MissingCalibration));
     let item=r.probe_items.iter_mut().find(|p|p.dimension==ProbeDimension::LogprobsDist).unwrap();
-    item.suspect_trace.logprobs[0].logprob=1.0;evidence::assign_status(item,1.0);assert_eq!(item.scoring_status,Some(ScoringStatus::InvalidLogprobs));
+    item.suspect_trace.logprobs[0].logprob=1.0;evidence::assign_status(item,true);assert_eq!(item.scoring_status,Some(ScoringStatus::InvalidLogprobs));
     assert!(!crate::reporting::score_available(item));
     let d=crate::evidence::EvidenceSummary::from_items(&r.probe_items);
     assert_eq!(d.invalid_logprobs,1);assert_eq!(d.missing_calibration,1);assert_eq!(d.scored,98);
@@ -362,6 +483,52 @@ async fn rejected_d2_controls_allow_other_dimensions_but_never_a_quick_verdict()
     assert_eq!(r.evidence_summary.scored,14);
     assert_eq!(r.evidence_summary.request_failed,4);
     assert_eq!(r.verdict,VerdictLevel::Inconclusive);
+}
+
+#[tokio::test]
+async fn bimodal_rechecks_have_a_hard_network_cap_and_do_not_change_evidence() {
+    use crate::test_support::{prompt,stream_response};
+    use std::sync::{Arc,Mutex};
+    let seed="双峰复测";
+    let protocol=ProtocolType::OpenAiChat;
+    let probes=generate_probe_suite(AuditTier::Standard,false,derive_seed_bytes(Some(seed)).1);
+    let official=crate::test_support::model_server(protocol,probes.clone(),false).await;
+    let seen=Arc::new(Mutex::new(std::collections::HashMap::new()));
+    let counts=seen.clone();
+    let target=MockServer::start(move |body|{
+        let text=prompt(&body);
+        let p=probes.iter().find(|p|p.user_prompt==text).unwrap();
+        let mut t=crate::regression_tests::answer_for(p);
+        let mut calls=counts.lock().unwrap();
+        let n=calls.entry(p.probe_id.clone()).or_insert(0);
+        *n+=1;
+        if *n>1 && p.probe_id.ends_with("01") {
+            return MockResponse{status:429,body:"{}".into(),content_type:"application/json",delay_ms:0};
+        }
+        if *n==1 && matches!(p.rubric,ProbeRubric::ThinkingVerification{..}|ProbeRubric::CapabilityExact{..})
+            && ["01","02","03","05"].iter().any(|suffix|p.probe_id.ends_with(*suffix)) {
+            t.text.push('0');
+        }
+        MockResponse::sse(stream_response(protocol,&t))
+    }).await;
+    let db=TestDatabase::new();
+    let req=StartAuditRequest{report_title:None,official:OfficialReferenceInput::LiveEndpoint{endpoint:official.endpoint(protocol),baseline_save_name:None},
+        suspect:target.endpoint(protocol),tier:AuditTier::Standard,enable_vision:false,force_full_run:true,custom_seed:Some(seed.into())};
+    let report=crate::engine::execute_full_audit(req,&db.storage,&tokio_util::sync::CancellationToken::new(),|_|{}).await.unwrap();
+    assert!(report.dilution.is_diluted_bimodal,"{}",report.dilution.summary);
+    assert_eq!(report.repeat_checks.len(),6);
+    assert_eq!(report.evidence_summary.scored,46);
+    assert!(report.repeat_checks.iter().any(|t|t.crossed));
+    assert!(report.repeat_checks.iter().any(|t|t.similarity.is_none()));
+    assert!(report.repeat_checks.iter().all(|t|t.trace.diagnostics.attempts.len()==1));
+    assert_eq!(target.requests.lock().unwrap().len(),52);
+    assert_eq!(db.storage.load_report(&report.id).unwrap().repeat_checks.len(),6);
+    for text in [crate::export::render_markdown_report(&report),crate::export::render_standalone_html_report(&report)] {
+        assert!(text.contains("同题复测"));
+        assert!(text.contains("跨簇"));
+        assert!(text.contains("不可比"));
+    }
+    assert!(crate::scoring::gmm::repeat_indices(&report).is_empty());
 }
 
 #[tokio::test]

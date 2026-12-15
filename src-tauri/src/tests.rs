@@ -58,6 +58,7 @@ fn cluster_items() -> Vec<ProbeComparisonItem> {
         let mut suspect = trace.clone();
         suspect.timing.ttft_ms = if fake {165.0} else {440.0};
         ProbeComparisonItem {scoring_status:None,scoring_note:None,probe_id:format!("p{i}"), title:"聚类样本".into(), stage:1,
+            task:"风格".into(),official_correct:None,suspect_correct:None,
             dimension:ProbeDimension::LexicalStyle, prompt_preview:String::new(),full_prompt:String::new(),
             raw_similarity:score,calibrated_similarity:score,js_divergence:None,cluster_label:String::new(),
             anomaly_tags:vec![],forensic_note:String::new(),official_trace:trace,suspect_trace:suspect }
@@ -76,11 +77,25 @@ fn d2_requires_the_same_answer_position_and_three_stable_anchors() {
     assert_ne!(pair_status(dimension, reference, &mixed), ScoringStatus::Scored);
     let mut anchors = records.iter_mut().filter(|r| r.probe.dimension == dimension && r.probe.is_self_cal_anchor);
     anchors.next().unwrap().self_similarity = Some(0.899);
-    assert_eq!(compute_self_baselines(&records).iter().find(|b| b.dimension == dimension).unwrap().usable_ceiling(), 0.0);
+    assert!(!compute_self_baselines(&records).iter().find(|b| b.dimension == dimension).unwrap().calibration_ready());
     records.iter_mut().find(|r|r.probe.dimension==dimension).unwrap().self_similarity=Some(0.90);
-    assert!(compute_self_baselines(&records).iter().find(|b| b.dimension == dimension).unwrap().usable_ceiling()>0.0);
+    assert!(compute_self_baselines(&records).iter().find(|b| b.dimension == dimension).unwrap().calibration_ready());
     records.iter_mut().find(|r|r.probe.dimension==dimension).unwrap().official_secondary=None;
-    assert_eq!(compute_self_baselines(&records).iter().find(|b| b.dimension == dimension).unwrap().usable_ceiling(), 0.0);
+    assert!(!compute_self_baselines(&records).iter().find(|b| b.dimension == dimension).unwrap().calibration_ready());
+}
+
+#[test]
+fn counterexamples_minority_modes_are_detected_across_quartile_boundary() {
+    for count in [15,20,25,26,30] {
+        let mut items:Vec<_>=cluster_items().into_iter().cycle().take(100).collect();
+        for (i,item) in items.iter_mut().enumerate() {
+            item.calibrated_similarity=if i<count {40.0} else {95.0};
+            item.suspect_trace.timing.ttft_ms=if i<count {165.0} else {440.0};
+        }
+        let result=gmm::analyze_channel_dilution(&mut items);
+        assert!(result.is_diluted_bimodal,"{count}%, ΔBIC={}",result.delta_bic);
+        assert!((result.estimated_diluted_ratio*100.0-count as f64).abs()<0.01);
+    }
 }
 
 #[test]
@@ -95,6 +110,12 @@ fn joint_gmm_uses_latency_and_rejects_dimension_confounding() {
     let mut different_latency = mixed.clone();
     for (i,item) in different_latency.iter_mut().enumerate() { item.suspect_trace.timing.ttft_ms = 100.0+(i%7) as f64*30.0; }
     assert!((gmm::analyze_channel_dilution(&mut different_latency).delta_bic-result.delta_bic).abs() > 1.0);
+    let mut task_split=mixed.clone();
+    for item in &mut task_split {
+        if item.calibrated_similarity<70.0 {item.task="等优先级选择".into();}
+    }
+    assert!(!gmm::analyze_channel_dilution(&mut task_split).is_diluted_bimodal);
+    assert!(task_split.iter().all(|p|p.cluster_label=="observed"));
     for item in &mut mixed { if item.calibrated_similarity < 70.0 { item.dimension = ProbeDimension::CapabilityTool; } }
     assert!(!gmm::analyze_channel_dilution(&mut mixed).is_diluted_bimodal);
 }
@@ -116,7 +137,8 @@ async fn cross_protocol_audit_and_baseline_reuse_persist_no_credentials() {
     let report = execute_full_audit(request,&store,&cancel,|_| {}).await.unwrap();
     assert_eq!(report.verdict,VerdictLevel::Inconclusive, "Anthropic 对照不含概率证据，Quick 档仅 14/18 条可评分");
     assert_eq!(report.evidence_summary.scored,14);
-    assert!(report.calibrated_similarity > 95.0);
+    assert_eq!(report.calibrated_similarity,0.0);
+    assert!(report.dimension_scores.iter().filter(|d|d.active).all(|d|d.calibrated_similarity>95.0));
     assert!(!report.red_line_alerts.iter().any(|alert|alert.code=="SAMPLING_PARAMETER_MISMATCH"),"跨协议采样应继承官方实际采用的温度");
     let official_calls = official.requests.lock().unwrap().len();
     let request = StartAuditRequest { report_title:None,
@@ -154,6 +176,7 @@ fn scoring_identical_valid_answers_and_storage_roundtrip() {
     let report = build_full_audit_report("report".into(),"测试".into(),"2026-11-27".into(),AuditTier::Quick,
         "saved_baseline".into(),&summary,"镜像".into(),ProtocolType::OpenAiChat,"https://example.com".into(),"fixture".into(),&records,&traces,false,None);
     assert_eq!(report.verdict,VerdictLevel::Authentic);
+    assert!(gmm::repeat_indices(&report).is_empty());
     assert!((report.calibrated_similarity-100.0).abs() < 1e-8);
     assert!((0.0..=100.0).contains(&report.ci_95_low));
     assert!((0.0..=100.0).contains(&report.ci_95_high));

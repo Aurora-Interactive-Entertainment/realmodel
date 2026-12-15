@@ -81,7 +81,7 @@ export async function captureElementToA4PdfPages(
     ctx.font =
       '600 18px -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
     ctx.fillText(
-      `RealModel 大模型同源验真报告 · ${reportTitle.slice(0, 42)}`,
+      `RealModel 模型行为对比报告 · ${reportTitle.slice(0, 42)}`,
       MARGIN_X,
       38
     );

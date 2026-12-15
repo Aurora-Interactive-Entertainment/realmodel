@@ -12,6 +12,8 @@ try {
   page.on("pageerror", (error) => failures.push(error.message));
   await page.goto(pathToFileURL(path.join(output,"visual.html")).href);
   await page.getByRole("heading",{name:"回归验收 · 中文报告与图表"}).waitFor();
+  await page.getByText("官方正确 2/2 · 待测正确 1/2",{exact:true}).waitFor();
+  await page.getByText(/p2 · 96.0% · 跨簇/).waitFor();
   await page.screenshot({ path:path.join(output,"report-desktop.png"),fullPage:true });
   await page.getByRole("button",{name:"导出 PDF 报告"}).click();
   await page.waitForFunction(() => Boolean(window.__realmodelQa.save_pdf_report_dialog));
@@ -59,6 +61,7 @@ try {
   assert(!(await page.locator("body").innerText()).includes("99/100"),"旧证据计数不能继续显示为当前统计");
   await scope.screenshot({path:path.join(output,"evidence-legacy.png")});
   await page.getByRole("button",{name:"验收采样配置"}).click();
+  await page.getByText(/最多追加 6 次待测请求/).waitFor();
   await page.getByRole("button",{name:"DeepSeek 官方",exact:true}).click();
   await page.getByLabel("首次总输出预算").fill("16384");
   await page.getByLabel("思考模式").selectOption("enabled");

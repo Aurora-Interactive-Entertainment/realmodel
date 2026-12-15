@@ -40,10 +40,10 @@ it("报告展示两端证据，支持维度、异常与聚类筛选", () => {
   const view = render(<ReportDetailView report={r} onBack={back} />);
   expect(screen.getByText("关键告警")).toBeTruthy();
   click(/p2.*工具探针/);
-  expect(screen.getByText(/正文内嵌 <think> 伪标签/)).toBeTruthy();
+  expect(screen.getByText(/正文内嵌 <think> 标签/)).toBeTruthy();
   expect(screen.getByText(/长文本已折叠/, {exact:false})).toBeTruthy();
   click("仅差异/待核查项"); expect(screen.queryByRole("button",{name:/p1.*词法探针/})).toBeNull();
-  click("仅掺水劣化簇");
+  click("仅低分簇");
   fireEvent.change(screen.getByRole("combobox"),{target:{value:"thinking_chain"}});
   expect(screen.getByText("当前筛选条件下无匹配探针记录")).toBeTruthy();
   fireEvent.change(screen.getByRole("combobox"),{target:{value:"all"}});
@@ -101,4 +101,24 @@ it("旧报告不展示过期的有效计数或聚类，新散点图排除未评�
   render(<DilutionScatterChart probes={[probe(),probe({probe_id:"missing",dimension:"logprobs_dist",scoring_status:"missing_logprobs"})]}/>);
   const option=chart.setOption.mock.calls.at(-1)![0];
   expect(option.series[0].data.length+option.series[1].data.length).toBe(1);
+});
+
+it("区分旧权重与旧概率规则，早停保留计划分母，显示分项正确率及复测证据",()=>{
+  const r=report({scoring_revision:2});
+  const view=render(<ReportDetailView report={r} onBack={vi.fn()}/>);
+  expect(screen.getByText("旧版报告 · 未重算")).toBeTruthy();
+  expect(screen.queryByText(/D2 不可靠/)).toBeNull();
+  const current=report({early_stopped:true,verdict:"inconclusive",repeat_checks:[
+    {probe_id:"p1",similarity:91,crossed:true,trace:trace()},
+    {probe_id:"p2",similarity:null,crossed:false,trace:trace({error:"网络错误"})}
+  ]});
+  current.dimension_scores[0].tasks=[{name:"状态追踪",planned:3,scored:2,similarity:50,official_correct:2,suspect_correct:1},
+    {name:"表达风格",planned:1,scored:0,similarity:null,official_correct:null,suspect_correct:null}];
+  current.evidence_summary={total:4,scored:2,not_run:2,parameter_mismatch:0,request_failed:0,empty_response:0,invalid_logprobs:0,missing_calibration:0,missing_logprobs:0};
+  view.rerender(<ReportDetailView report={current} onBack={vi.fn()}/>);
+  expect(screen.getByText("可评分 2 / 4")).toBeTruthy();
+  expect(screen.getByText("未执行：2 条")).toBeTruthy();
+  expect(screen.getByText("官方正确 2/2 · 待测正确 1/2")).toBeTruthy();
+  expect(screen.getByText(/p1 · 91.0% · 跨簇/)).toBeTruthy();
+  expect(screen.getByText(/p2 · 不可比/)).toBeTruthy();
 });

@@ -28,10 +28,69 @@ fn every_dimension_detects_its_targeted_failure() {
             ProbeRubric::SyntheticVisionCount {..} => {suspect.text="no image available".into();"VISION_MISMATCH"}
         };
         let score = compare_trace_pair(probe,&official,&suspect);
-        assert!(score.raw_similarity < 1.0, "未检测差异：{}",probe.probe_id);
+        if tag=="INPUT_TOKEN_MISMATCH" {assert_eq!(score.raw_similarity,1.0);}
+        else {assert!(score.raw_similarity < 1.0, "未检测差异：{}",probe.probe_id);}
         if !tag.is_empty() { assert!(score.anomaly_tags.iter().any(|t|t==tag),"{} 缺少 {tag}",probe.probe_id); }
         let empty = compare_trace_pair(probe,&CanonicalTrace::default(),&suspect);
         assert_eq!(empty.raw_similarity,0.0);
+    }
+}
+
+#[test]
+fn exact_tasks_reject_substrings_shared_errors_and_unbound_numbers() {
+    for p in generate_probe_suite(AuditTier::Deep,true,derive_seed_bytes(Some("严格答案")).1) {
+        let good=answer_for(&p);
+        let mut bad=good.clone();
+        match &p.rubric {
+            ProbeRubric::TieBreakerChoice{valid_tokens}=>{
+                bad.text=valid_tokens.join(" ");
+                assert!(compare_trace_pair(&p,&good,&bad).forensic_note.contains("未提取"));
+                continue;
+            }
+            ProbeRubric::ThinkingVerification{expected_final_token,intermediate_milestones}=>{
+                bad.text=format!("R1 = 0\nR2 = 0\n{}\n{expected_final_token}",intermediate_milestones.join(" "));
+                assert_eq!(compare_trace_pair(&p,&good,&bad).raw_similarity,0.0);
+                bad.text=format!("{}\n{expected_final_token}",good.text);
+                assert_eq!(compare_trace_pair(&p,&good,&bad).raw_similarity,0.0);
+            }
+            ProbeRubric::LongContextNeedles{depth_facts,..}=>{
+                bad.text=good.text.replacen(&depth_facts[0].1,&format!("{}0",depth_facts[0].1),1);
+                assert_eq!(compare_trace_pair(&p,&good,&bad).raw_similarity,0.0);
+            }
+            ProbeRubric::NativeToolCall{..}|ProbeRubric::StylometricProfile|ProbeRubric::LogprobsBranching=>continue,
+            _=>{}
+        }
+        bad.text=format!("{}0",good.text);
+        assert_eq!(compare_trace_pair(&p,&bad,&bad).raw_similarity,0.0,"{}",p.probe_id);
+        assert_eq!(compare_trace_pair(&p,&good,&good).raw_similarity,1.0,"{}",p.probe_id);
+    }
+}
+
+#[test]
+fn exact_formats_allow_explanations_only_where_the_prompt_permits_them() {
+    for p in generate_probe_suite(AuditTier::Standard,true,derive_seed_bytes(Some("格式契约")).1) {
+        let good=answer_for(&p);
+        let mut other=good.clone();
+        match &p.rubric {
+            ProbeRubric::CapabilityExact{..}|ProbeRubric::SyntheticVisionCount{..}=>{
+                other.text=format!("My result is {}",good.text);
+                assert_eq!(compare_trace_pair(&p,&good,&other).raw_similarity,1.0);
+                other.text=format!("NOT_{}",good.text);
+            }
+            ProbeRubric::LongContextNeedles{depth_facts,combined_checksum}=>{
+                let [a,b,c,d]=depth_facts.as_slice() else {unreachable!()};
+                other.text=format!("BETA={}\nALPHA={}\nGAMMA={}\nDELTA={}\n{combined_checksum}",b.1,a.1,c.1,d.1);
+                assert_eq!(compare_trace_pair(&p,&good,&other).raw_similarity,1.0);
+                other.text=other.text.replace("BETA=","ALPHA=");
+            }
+            ProbeRubric::NativeToolCall{..}=>{
+                other.tool_calls[0].arguments_json.as_mut().unwrap()["extra"]=serde_json::json!(42);
+            }
+            ProbeRubric::SystemPromptSniffer{..}=>other.text=good.text.replace("4. ","3. "),
+            ProbeRubric::BpeBoundaryExact{..}|ProbeRubric::TokenizerCalibration{..}=>other.text=format!("Answer: {}",good.text),
+            _=>continue,
+        }
+        assert_eq!(compare_trace_pair(&p,&good,&other).raw_similarity,0.0);
     }
 }
 
@@ -85,6 +144,8 @@ async fn staged_audit_early_stop_and_force_full_run_preserve_actual_scope() {
         let req=StartAuditRequest {report_title:None,official:OfficialReferenceInput::SavedBaseline{baseline_id:report.baseline_id.clone(),strategy:BaselineReuseStrategy::PoolSample},suspect:replaced.endpoint(ProtocolType::OpenAiChat),tier:AuditTier::Standard,enable_vision:true,force_full_run:force,custom_seed:None};
         let result=execute_full_audit(req,&storage,&cancel,|_|{}).await.unwrap();
         assert_eq!(result.early_stopped,!force);
+        assert_eq!(result.evidence_summary.total,48);
+        assert_eq!(result.verdict,VerdictLevel::Inconclusive);
         assert_eq!(result.probe_items.iter().any(|p|p.stage==3),force);
     }
     drop(storage); std::fs::remove_dir_all(dir).unwrap();

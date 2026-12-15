@@ -42,7 +42,7 @@ export function report(overrides: Partial<AuditReport> = {}): AuditReport {
 
 export function reportItem(overrides: Partial<AuditReportListItem> = {}): AuditReportListItem {
   const r = report();
-  return { ...r, dilution_rate: 0, red_line_count: 0, ...overrides };
+  return { ...r, comparison_key:"base-1:standard:p1,p2",dilution_rate: 0, red_line_count: 0, ...overrides };
 }
 
 // 最新报告的脱敏最小复现：请求均结束，但缺概率与参数差异分别排除。

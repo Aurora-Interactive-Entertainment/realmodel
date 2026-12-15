@@ -1,4 +1,5 @@
 use crate::models::{AuditReport, VerdictLevel};
+use crate::scoring::{HIGH_SIMILARITY,LOW_SIMILARITY};
 use crate::reporting::{clustering_note,comparison_label,display_note,display_title,legacy_statistics,request_label,score_available,score_label,visible_alerts};
 
 fn esc_html(s: &str) -> String {
@@ -8,21 +9,50 @@ fn esc_html(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-const LEGACY_WARNING: &str = "历史统计未按当前规则重算。旧版 D2 的答案概率对齐与官方重复性未经验证，其分数及受其影响的综合结论不可靠。请重新采集官方基准并测试待测端。";
+fn legacy_warning(report:&AuditReport)->&'static str {
+    if report.scoring_revision<crate::evidence::ALIGNED_PROBABILITY_REVISION {
+        "历史统计未按当前规则重算。旧版 D2 的答案概率对齐与官方重复性未经验证，其分数及受其影响的综合结论不可靠。请重新采集官方基准并测试待测端。"
+    } else {"历史统计未按当前规则重算。旧版采用不同的自洽和权重计算方式，不能与新版横评。"}
+}
+
+fn detail_lines(r:&AuditReport)->Vec<String> {
+    let mut lines=Vec::new();
+    for d in &r.dimension_scores {
+        for t in &d.tasks {
+            let score=t.similarity.map_or_else(||"未评分".into(),|v|format!("行为分 {v:.1}%"));
+            let accuracy=match (t.official_correct,t.suspect_correct) {
+                (Some(a),Some(b))=>format!("，官方正确 {a}/{}，待测正确 {b}/{}",t.scored,t.scored),
+                _=>String::new()
+            };
+            lines.push(format!("{} {}，可评分 {}/{}，{score}{accuracy}",d.code,t.name,t.scored,t.planned));
+        }
+    }
+    for check in &r.repeat_checks {
+        let value=check.similarity.map_or_else(||"不可比".into(),|v|format!("{v:.1}%"));
+        lines.push(format!("同题复测 {}，{value}，{}",check.probe_id,if check.crossed {"跨簇"}else{"未确认跨簇"}));
+    }
+    lines
+}
 
 pub fn render_json_report(report: &AuditReport) -> serde_json::Result<String> {
-    if !legacy_statistics(report) { return serde_json::to_string_pretty(report); }
     let mut archive = serde_json::to_value(report)?;
-    archive["reliability_warning"] = LEGACY_WARNING.into();
+    if legacy_statistics(report) {
+        archive["reliability_warning"] = legacy_warning(report).into();
+    } else if report.verdict==VerdictLevel::Inconclusive {
+        // 保持库内历史结构兼容，导出时明确区分未裁决与实测零分。
+        for key in ["calibrated_similarity","raw_similarity","ci_95_low","ci_95_high"] {
+            archive[key]=serde_json::Value::Null;
+        }
+    }
     serde_json::to_string_pretty(&archive)
 }
 
 pub fn render_markdown_report(r: &AuditReport) -> String {
     let mut md = String::new();
-    md.push_str(&format!("# RealModel 大模型同源验真报告：{}\n\n", r.report_title));
+    md.push_str(&format!("# RealModel 模型行为对比报告：{}\n\n", r.report_title));
     md.push_str(&format!("- **生成时间**：`{}`\n", r.created_at));
     md.push_str(&format!("- **评分证据范围**：{}\n",r.evidence_summary.description()));
-    if legacy_statistics(r) {md.push_str(&format!("\n> {LEGACY_WARNING}\n\n"));}
+    if legacy_statistics(r) {md.push_str(&format!("\n> {}\n\n",legacy_warning(r)));}
     md.push_str(&format!("- **测试档位**：`{}` (随机种子 `{}`)\n", r.tier.display_name(), r.seed_hex));
     md.push_str(&format!(
         "- **官方参照基准**：`{}`（模型 `{}` · `{}`）\n",
@@ -40,17 +70,17 @@ pub fn render_markdown_report(r: &AuditReport) -> String {
 
     md.push_str("## 1. 核心裁决结论\n\n");
     if r.verdict == VerdictLevel::Inconclusive {
-        md.push_str("- **校准行为相似度**：无法判断（有效证据不足，不提供统计区间）\n");
+        md.push_str("- **综合行为分**：无法判断（有效证据不足，不提供统计区间）\n");
     } else { md.push_str(&format!(
-        "- **校准同源相似度**：**{:.1}%**（95% 置信区间：`[{:.1}%, {:.1}%]`，未校准原始匹配度 `{:.1}%`）\n",
-        r.calibrated_similarity, r.ci_95_low, r.ci_95_high, r.raw_similarity
+        "- **综合行为分**：**{:.1}%**（95% 置信区间：`[{:.1}%, {:.1}%]`）\n",
+        r.calibrated_similarity, r.ci_95_low, r.ci_95_high
     )); }
     md.push_str(&format!("- **最终定性裁决**：**{}**\n", r.verdict.badge_text()));
     md.push_str(&format!("- **综合判词**：{}\n\n", r.verdict_summary));
 
     let alerts:Vec<_>=visible_alerts(r).collect();
     if !alerts.is_empty() {
-        md.push_str("### 红线告警与异常取证\n\n");
+        md.push_str("### 差异与诊断\n\n");
         for alert in alerts {
             md.push_str(&format!(
                 "- **[{}] {}**：{}\n",
@@ -62,26 +92,16 @@ pub fn render_markdown_report(r: &AuditReport) -> String {
         md.push('\n');
     }
 
-    md.push_str("## 2. 六维指纹校准得分明细\n\n");
-    md.push_str(&format!("| 维度 | 权重 | 原始匹配度 | 官方自洽基线 | 校准同源相似度 | {} | 诊断说明 |\n",if legacy_statistics(r) {"原采样数"} else {"可评分数"}));
-    md.push_str("| :--- | :---: | :---: | :---: | :---: | :---: | :--- |\n");
+    md.push_str("## 2. 各维度行为分与证据覆盖\n\n");
+    md.push_str("| 维度 | 权重 | 行为分 | 诊断说明 |\n| :--- | :---: | :---: | :--- |\n");
     for d in &r.dimension_scores {
-        md.push_str(&format!(
-            "| {} {} | {:.0}% | {:.1}% | {:.1}% | **{:.1}%** | {} | {} |\n",
-            d.code,
-            d.title,
-            d.weight_normalized * 100.0,
-            d.raw_similarity,
-            d.official_self_baseline,
-            d.calibrated_similarity,
-            d.probe_count,
-            d.status_note
-        ));
+        let value=if d.probe_count>0 {format!("{:.1}%",d.calibrated_similarity)}else{"未评分".into()};
+        md.push_str(&format!("| {} {} | {:.1}% | {} | {} |\n",d.code,d.title,d.weight_normalized*100.0,value,d.status_note));
     }
     md.push('\n');
-
-    md.push_str("## 3. 号池掺水聚类与分词回归诊断\n\n");
-    md.push_str(&format!("- **掺水双峰分析**：{}\n", clustering_note(r)));
+    for line in detail_lines(r) {md.push_str(&format!("- {line}\n"));}
+    md.push_str("\n## 3. 样本分布与输入计量诊断\n\n");
+    md.push_str(&format!("- **双峰分析**：{}\n", clustering_note(r)));
     if let Some(reg) = &r.tokenizer_regression {
         md.push_str(&format!(
             "- **Tokenizer 线性回归**：样本对 `{}`，斜率 `β = {:.4}`，截距 `α = {:+.1} Tokens`，拟合优度 `R² = {:.4}`\n",
@@ -90,7 +110,7 @@ pub fn render_markdown_report(r: &AuditReport) -> String {
     }
     md.push('\n');
 
-    md.push_str("## 4. 探针差异与采样诊断（Top 10 低分样本）\n\n请求状态表示接口是否完成，答案差异不等于请求失败。\n\n");
+    md.push_str("## 4. 探针差异与采样诊断（含未评分记录，最多 10 条）\n\n请求状态表示接口是否完成，答案差异不等于请求失败。\n\n");
     let mut sorted_items = r.probe_items.clone();
     sorted_items.sort_by(|a, b| {
         a.calibrated_similarity
@@ -100,7 +120,7 @@ pub fn render_markdown_report(r: &AuditReport) -> String {
 
     for item in sorted_items.iter().take(10) {
         md.push_str(&format!(
-            "### `[{}]` {} — 校准相似度 `{}`\n",
+            "### `[{}]` {} — 行为分 `{}`\n",
             item.probe_id, display_title(item), score_label(item)
         ));
         md.push_str(&format!("- **答案对比**：{}\n- **比较依据**：{}\n",comparison_label(item),display_note(item)));
@@ -168,27 +188,11 @@ pub fn render_standalone_html_report(r: &AuditReport) -> String {
 
     let mut dim_rows = String::new();
     for d in &r.dimension_scores {
-        dim_rows.push_str(&format!(
-            r#"<tr>
-                <td><strong>{} {}</strong></td>
-                <td>{:.0}%</td>
-                <td>{:.1}%</td>
-                <td>{:.1}%</td>
-                <td style="font-weight:700;color:#e2e8f0;">{:.1}%</td>
-                <td>{}</td>
-                <td style="color:#94a3b8;font-size:12px;">{}</td>
-            </tr>"#,
-            esc_html(&d.code),
-            esc_html(&d.title),
-            d.weight_normalized * 100.0,
-            d.raw_similarity,
-            d.official_self_baseline,
-            d.calibrated_similarity,
-            d.probe_count,
-            esc_html(&d.status_note)
-        ));
+        let value=if d.probe_count>0 {format!("{:.1}%",d.calibrated_similarity)}else{"未评分".into()};
+        dim_rows.push_str(&format!("<tr><td>{} {}</td><td>{:.1}%</td><td>{}</td><td>{}</td></tr>",
+            esc_html(&d.code),esc_html(&d.title),d.weight_normalized*100.0,value,esc_html(&d.status_note)));
     }
-
+    let details=detail_lines(r).iter().map(|line|format!("<p>{}</p>",esc_html(line))).collect::<String>();
     let mut sorted_probes = r.probe_items.clone();
     sorted_probes.sort_by(|a, b| {
         a.calibrated_similarity
@@ -198,10 +202,10 @@ pub fn render_standalone_html_report(r: &AuditReport) -> String {
 
     let mut diffs_html = String::new();
     for p in &sorted_probes {
-        let is_low = !score_available(p) || p.calibrated_similarity < 80.0 || !p.anomaly_tags.is_empty();
-        let score_color = if !score_available(p) {"#94a3b8"} else if p.calibrated_similarity >= 90.0 {
+        let is_low = !score_available(p) || p.calibrated_similarity < LOW_SIMILARITY || !p.anomaly_tags.is_empty();
+        let score_color = if !score_available(p) {"#94a3b8"} else if p.calibrated_similarity >= HIGH_SIMILARITY {
             "#34d399"
-        } else if p.calibrated_similarity >= 75.0 {
+        } else if p.calibrated_similarity >= LOW_SIMILARITY {
             "#fbbf24"
         } else {
             "#f87171"
@@ -237,7 +241,7 @@ pub fn render_standalone_html_report(r: &AuditReport) -> String {
             .map(|t| {
                 format!(
                     r#"<div style="background:#0f172a;border:1px dashed #334155;padding:8px;border-radius:6px;margin-bottom:8px;font-size:12px;color:#94a3b8;"><strong>[Thinking{}]</strong> {}</div>"#,
-                    if p.suspect_trace.has_faked_think_tag { " · 文本伪标签" } else { "" },
+                    if p.suspect_trace.has_faked_think_tag { " · 正文中的思考标签" } else { "" },
                     esc_html(&t.chars().take(600).collect::<String>())
                 )
             })
@@ -268,7 +272,7 @@ pub fn render_standalone_html_report(r: &AuditReport) -> String {
                         <strong style="margin-left:6px;">{}</strong>
                         <span style="margin-left:8px;">{}</span>
                     </div>
-                    <div style="font-weight:800;color:{};white-space:nowrap;">校准相似度 {} · TTFT {:.0}ms</div>
+                    <div style="font-weight:800;color:{};white-space:nowrap;">行为分 {} · TTFT {:.0}ms</div>
                 </summary>
                 <div style="margin-top:12px;padding-top:12px;border-top:1px solid #334155;font-size:13px;">
                     <div style="color:#cbd5e1;margin-bottom:8px;"><strong>答案对比：</strong>{}<br/><strong>比较依据：</strong>{}</div>
@@ -347,7 +351,7 @@ pub fn render_standalone_html_report(r: &AuditReport) -> String {
 <body>
 <div class="wrap">
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;color:#94a3b8;font-size:12px;">
-    <div><strong>RealModel</strong> · 大模型同源验真与官方相似度取证报告</div>
+    <div><strong>RealModel</strong> · 模型行为对比报告</div>
     <div>生成时间: {created_at} · 档位: {tier} · 种子: {seed}</div>
   </div>
 
@@ -363,7 +367,7 @@ pub fn render_standalone_html_report(r: &AuditReport) -> String {
         <div style="font-size:14px;color:#e2e8f0;">{summary}</div>
       </div>
       <div style="text-align:right;background:#090d16;padding:16px 22px;border-radius:12px;border:1px solid #1f2937;">
-        <div style="font-size:12px;color:#94a3b8;">自洽校准同源相似度</div>
+        <div style="font-size:12px;color:#94a3b8;">综合行为分</div>
         <div style="font-size:44px;font-weight:900;color:{accent};line-height:1.1;">{score_display}</div>
         <div style="font-size:12px;color:#94a3b8;margin-top:4px;">{interval_display}</div>
       </div>
@@ -375,24 +379,25 @@ pub fn render_standalone_html_report(r: &AuditReport) -> String {
 
   <div class="grid2">
     <div class="card">
-      <h3 style="margin:0 0 10px;font-size:15px;">六维校准指纹雷达对比</h3>
+      <h3 style="margin:0 0 10px;font-size:15px;">达标维度行为分</h3>
       {radar_svg}
     </div>
     <div class="card">
-      <h3 style="margin:0 0 10px;font-size:15px;">单请求首字延迟 (TTFT) × 相似度掺水聚类散点</h3>
+      <h3 style="margin:0 0 10px;font-size:15px;">单请求首字延迟 (TTFT) × 行为分</h3>
       {scatter_svg}
       <div style="font-size:12px;color:#94a3b8;margin-top:8px;">{dilution_summary}<br/>{reg_note}</div>
     </div>
   </div>
 
   <div class="card" style="margin-bottom:20px;">
-    <h3 style="margin:0 0 12px;font-size:15px;">分维度统计校准明细</h3>
+    <h3 style="margin:0 0 12px;font-size:15px;">行为分与任务正确率</h3>
     <table>
       <thead>
-        <tr><th>测试维度</th><th>归一化权重</th><th>原始匹配度</th><th>官方自洽上限</th><th>校准相似度</th><th>{count_label}</th><th>诊断说明</th></tr>
+        <tr><th>测试维度</th><th>权重</th><th>行为分</th><th>诊断说明</th></tr>
       </thead>
       <tbody>{dim_rows}</tbody>
     </table>
+    {details}
   </div>
 
   <div class="card">
@@ -423,10 +428,9 @@ function filterCards(mode, btn) {{
         tier = esc_html(r.tier.display_name()),
         seed = esc_html(&r.seed_hex),
         accent = accent,
-        badge = if legacy_statistics(r) {"旧版报告 · D2 不可靠".into()} else {esc_html(r.verdict.badge_text())},
+        badge = if legacy_statistics(r) {"旧版报告 · 历史统计".into()} else {esc_html(r.verdict.badge_text())},
         evidence_summary=esc_html(&r.evidence_summary.description()),
-        count_label=if legacy_statistics(r) {"原采样数"} else {"可评分数"},
-        statistics_note=if legacy_statistics(r) {LEGACY_WARNING} else {"仅可评分样本进入本次总分、置信区间及聚类。"},
+        statistics_note=if legacy_statistics(r) {legacy_warning(r)} else {"总体和各计划维度均需达到 80%。官方重复性不放大行为分，输入计量和思考可见性仅作诊断。"},
         off_model = esc_html(&r.official_model_id),
         off_proto = esc_html(r.official_protocol.display_name()),
         sus_label = esc_html(&r.suspect_label),
@@ -435,7 +439,7 @@ function filterCards(mode, btn) {{
         sus_proto = esc_html(r.suspect_protocol.display_name()),
         summary = esc_html(&r.verdict_summary),
         score_display = if r.verdict == VerdictLevel::Inconclusive { "无法判断".into() } else { format!("{:.1}%",r.calibrated_similarity) },
-        interval_display = if r.verdict == VerdictLevel::Inconclusive { "有效证据不足，不提供统计区间".into() } else { format!("Bootstrap 95% CI [{:.1}%, {:.1}%] · 原始分 {:.1}%",r.ci_95_low,r.ci_95_high,r.raw_similarity) },
+        interval_display = if r.verdict == VerdictLevel::Inconclusive { "有效证据不足，不提供统计区间".into() } else { format!("Bootstrap 95% CI [{:.1}%, {:.1}%]",r.ci_95_low,r.ci_95_high) },
         alerts_html = alerts_html,
         radar_svg = radar_svg,
         scatter_svg = scatter_svg,
@@ -456,7 +460,9 @@ fn build_radar_svg(r: &AuditReport) -> String {
     let cx = 210.0f64;
     let cy = 145.0f64;
     let radius = 100.0f64;
-    let n = r.dimension_scores.len().max(1);
+    let active:Vec<_>=r.dimension_scores.iter().filter(|d|d.active).collect();
+    let n=active.len();
+    if n<3 {return "<p>达标维度不足，未绘制雷达图。</p>".into();}
 
     let mut grid_polys = String::new();
     for ring in [0.25, 0.5, 0.75, 1.0] {
@@ -477,7 +483,7 @@ fn build_radar_svg(r: &AuditReport) -> String {
     let mut base_pts = Vec::new();
     let mut sus_pts = Vec::new();
 
-    for (i, d) in r.dimension_scores.iter().enumerate() {
+    for (i, d) in active.iter().enumerate() {
         let angle = -std::f64::consts::FRAC_PI_2 + (i as f64) * 2.0 * std::f64::consts::PI / (n as f64);
         let ax = cx + radius * angle.cos();
         let ay = cy + radius * angle.sin();
@@ -491,7 +497,7 @@ fn build_radar_svg(r: &AuditReport) -> String {
         ));
 
         base_pts.push(format!("{:.1},{:.1}", ax, ay));
-        let ratio = (d.calibrated_similarity / 100.0).clamp(0.05, 1.0);
+        let ratio = (d.calibrated_similarity / 100.0).clamp(0.0, 1.0);
         let sx = cx + radius * ratio * angle.cos();
         let sy = cy + radius * ratio * angle.sin();
         sus_pts.push(format!("{:.1},{:.1}", sx, sy));
@@ -521,26 +527,26 @@ fn build_scatter_svg(r: &AuditReport) -> String {
     let max_ttft = r
         .probe_items
         .iter()
-        .filter(|p|score_available(p))
+        .filter(|p|score_available(p) && p.cluster_label!="unclassified")
         .map(|i| i.suspect_trace.timing.ttft_ms)
         .fold(1000.0f64, f64::max)
         .max(200.0);
 
     let mut dots = String::new();
     for p in &r.probe_items {
-        if !score_available(p) {continue;}
+        if !score_available(p) || p.cluster_label=="unclassified" {continue;}
         let x_ratio = (p.suspect_trace.timing.ttft_ms / max_ttft).clamp(0.0, 1.0);
         let y_ratio = (p.calibrated_similarity / 100.0).clamp(0.0, 1.0);
         let x = pad_l + x_ratio * (w - pad_l - pad_r);
         let y = pad_t + (1.0 - y_ratio) * (h - pad_t - pad_b);
-        let color = if p.cluster_label == "degraded_cluster" || p.calibrated_similarity < 70.0 {
+        let color = if p.cluster_label == "degraded_cluster" || p.calibrated_similarity < LOW_SIMILARITY {
             "#f97316"
         } else {
             "#38bdf8"
         };
         dots.push_str(&format!(
             r##"<circle cx="{x:.1}" cy="{y:.1}" r="5" fill="{color}" fill-opacity="0.82" stroke="#0f172a" stroke-width="1">
-                <title>[{}] {} — 相似度 {:.1}%, TTFT {:.0}ms</title>
+                <title>[{}] {} — 行为分 {:.1}%, TTFT {:.0}ms</title>
             </circle>"##,
             esc_html(&p.probe_id),
             esc_html(&display_title(p)),

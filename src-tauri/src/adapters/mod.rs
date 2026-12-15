@@ -133,6 +133,13 @@ pub async fn execute_probe_with_retry(
     endpoint: &EphemeralEndpointConfig,
     probe: &CanonicalProbeRequest,
 ) -> CanonicalTrace {
+    execute_probe(client,endpoint,probe,true).await
+}
+
+/// 复测按实际请求数限额，禁止网络重试、预算扩张和协议回退额外发包。
+pub(crate) async fn execute_probe(
+    client:&reqwest::Client,endpoint:&EphemeralEndpointConfig,probe:&CanonicalProbeRequest,allow_retry:bool
+)->CanonicalTrace {
     if let Err(error) = crate::baseline::validate_endpoint(endpoint) {
         return CanonicalTrace { error: Some(error), ..Default::default() };
     }
@@ -194,7 +201,7 @@ pub async fn execute_probe_with_retry(
             terminal_event:d.terminal_event.clone(),termination_reason:d.termination_reason.clone(),usage:trace.usage.clone(),timing:trace.timing.clone()});
         let kind=trace.diagnostics.failure_kind;
         let invalid_params=matches!(trace.diagnostics.http_status,Some(400|422));
-        if kind!=Some(FailureKind::CredentialsReflected) {
+        if allow_retry && kind!=Some(FailureKind::CredentialsReflected) {
             if kind==Some(FailureKind::BudgetExhausted) && budget_retries<plan.sampling.max_budget_retries
                 && (plan.budget_retry_mode==BudgetRetryMode::FixedReference || plan.grow()) {
                 budget_retries+=1;continue;

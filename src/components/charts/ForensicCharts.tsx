@@ -4,7 +4,7 @@ import { RadarChart, ScatterChart } from "echarts/charts";
 import { GridComponent, LegendComponent, MarkLineComponent, RadarComponent, TooltipComponent } from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
 import { escapeHtml } from "../../lib/security";
-import {isScoredProbe,probeDisplayTitle} from "../../lib/reportPresentation";
+import {HIGH_SIMILARITY_THRESHOLD,LOW_SIMILARITY_THRESHOLD,isScoredProbe,probeDisplayTitle} from "../../lib/reportPresentation";
 
 const HIGH_SIMILARITY_LABEL="较高相似度样本";
 const LOW_SIMILARITY_LABEL="较低相似度或差异样本";
@@ -19,18 +19,19 @@ export const DimensionRadarChart: React.FC<RadarProps> = ({ dimensions }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!containerRef.current || dimensions.length === 0) return;
+    const active=dimensions.filter(d=>d.active);
+    if (!containerRef.current || active.length<3) return;
     const chart = echarts.init(containerRef.current, undefined, {
       renderer: "canvas",
     });
 
-    const indicators = dimensions.map((d) => ({
-      name: `${d.code} ${d.title.slice(0, 6)}${d.active ? "" : "\n(参考)"}`,
+    const indicators = active.map((d) => ({
+      name: `${d.code} ${d.title.slice(0, 6)}`,
       max: 100,
     }));
 
-    const officialEnvelope = dimensions.map(() => 100);
-    const suspectValues = dimensions.map((d) =>
+    const officialEnvelope = active.map(d=>Number(d.official_self_baseline.toFixed(1)));
+    const suspectValues = active.map((d) =>
       Number(d.calibrated_similarity.toFixed(1))
     );
 
@@ -46,7 +47,7 @@ export const DimensionRadarChart: React.FC<RadarProps> = ({ dimensions }) => {
       legend: {
         bottom: 0,
         textStyle: { color: "#94a3b8", fontSize: 11 },
-        data: ["官方自洽校准锚点 (100%)", "待测提供商校准得分"],
+        data: ["官方锚点均值", "行为分"],
       },
       radar: {
         radius: "62%",
@@ -74,7 +75,7 @@ export const DimensionRadarChart: React.FC<RadarProps> = ({ dimensions }) => {
           data: [
             {
               value: officialEnvelope,
-              name: "官方自洽校准锚点 (100%)",
+              name: "官方锚点均值",
               itemStyle: { color: "#10b981" },
               symbol: "none",
               lineStyle: {
@@ -88,7 +89,7 @@ export const DimensionRadarChart: React.FC<RadarProps> = ({ dimensions }) => {
             },
             {
               value: suspectValues,
-              name: "待测提供商校准得分",
+              name: "行为分",
               symbolSize: 6,
               itemStyle: { color: "#818cf8" },
               lineStyle: { color: "#6366f1", width: 2.3 },
@@ -107,6 +108,7 @@ export const DimensionRadarChart: React.FC<RadarProps> = ({ dimensions }) => {
     };
   }, [dimensions]);
 
+  if(dimensions.filter(d=>d.active).length<3)return <p className="py-12 text-sm text-slate-400">覆盖达标的维度不足，未生成雷达图。</p>;
   return <div ref={containerRef} className="w-full h-[290px]" />;
 };
 
@@ -127,7 +129,7 @@ export const DilutionScatterChart: React.FC<ScatterProps> = ({ probes }) => {
     const degradedPoints: Array<[number, number, string, string]> = [];
 
     for (const p of probes) {
-      if(!isScoredProbe(p))continue;
+      if(!isScoredProbe(p)||p.cluster_label==="unclassified")continue;
       const pt: [number, number, string, string] = [
         Math.round(p.suspect_trace.timing.ttft_ms),
         Number(p.calibrated_similarity.toFixed(1)),
@@ -137,7 +139,7 @@ export const DilutionScatterChart: React.FC<ScatterProps> = ({ probes }) => {
       if (
         p.cluster_label === "degraded_cluster" ||
         p.cluster_label === "outlier" ||
-        p.calibrated_similarity < 75
+        p.calibrated_similarity < LOW_SIMILARITY_THRESHOLD
       ) {
         degradedPoints.push(pt);
       } else {
@@ -157,7 +159,7 @@ export const DilutionScatterChart: React.FC<ScatterProps> = ({ probes }) => {
         formatter: (params: { data: [number, number, string, string] }) => {
           const [ttft, sim, pid, title] = params.data;
           return `<div style="font-weight:700;margin-bottom:3px;">[${escapeHtml(pid)}] ${escapeHtml(title)}</div>
-                  <div>校准相似度: <b>${sim}%</b></div>
+                  <div>行为分: <b>${sim}%</b></div>
                   <div>首字延迟 (TTFT): <b>${ttft} ms</b></div>`;
         },
       },
@@ -176,7 +178,7 @@ export const DilutionScatterChart: React.FC<ScatterProps> = ({ probes }) => {
         axisLabel: { color: "#94a3b8", fontSize: 11 },
       },
       yAxis: {
-        name: "校准相似度 (%)",
+        name: "行为分 (%)",
         min: 0,
         max: 105,
         nameTextStyle: { color: "#94a3b8", fontSize: 11 },
@@ -202,20 +204,20 @@ export const DilutionScatterChart: React.FC<ScatterProps> = ({ probes }) => {
             lineStyle: { type: "dashed", width: 1 },
             data: [
               {
-                yAxis: 92.5,
+                yAxis: HIGH_SIMILARITY_THRESHOLD,
                 lineStyle: { color: "rgba(16,185,129,0.55)" },
                 label: {
-                  formatter: "92.5% 一致性参考线",
+                  formatter: `${HIGH_SIMILARITY_THRESHOLD}% 一致性参考线`,
                   position: "insideEndTop",
                   color: "#34d399",
                   fontSize: 10,
                 },
               },
               {
-                yAxis: 75,
+                yAxis: LOW_SIMILARITY_THRESHOLD,
                 lineStyle: { color: "rgba(244,63,94,0.55)" },
                 label: {
-                  formatter: "75% 差异参考线",
+                  formatter: `${LOW_SIMILARITY_THRESHOLD}% 差异参考线`,
                   position: "insideEndBottom",
                   color: "#fb7185",
                   fontSize: 10,

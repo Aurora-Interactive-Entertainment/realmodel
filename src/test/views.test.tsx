@@ -177,7 +177,7 @@ it("历史报告支持搜索、横评、取消选择、打开和删除错误反�
   const open = vi.fn(); const remove = vi.fn().mockRejectedValue(new Error("删除失败"));
   render(<ReportsHistoryView reports={[reportItem(),reportItem({id:"rep-2",report_title:"另一报告",suspect_label:"另一渠道",verdict:"diluted_pool",dilution_rate:0.3,red_line_count:2,calibrated_similarity:80})]} onOpenReport={open} onDeleteReport={remove} />);
   for (const box of screen.getAllByRole("checkbox")) fireEvent.click(box);
-  expect(screen.getByText(/多提供商横向同源排榜/)).toBeTruthy();
+  expect(screen.getByText(/同基准行为分对比/)).toBeTruthy();
   fireEvent.click(screen.getAllByRole("checkbox")[0]);
   fireEvent.click(screen.getAllByRole("checkbox")[0]);
   click("清空勾选");
@@ -195,8 +195,15 @@ it("历史评分版本不能与当前报告混排",()=>{
   render(<ReportsHistoryView reports={[reportItem({id:"old",scoring_revision:1}),reportItem({id:"new"})]} onOpenReport={vi.fn()} onDeleteReport={vi.fn()}/>);
   for(const checkbox of screen.getAllByRole("checkbox"))fireEvent.click(checkbox);
   expect(screen.getByText(/所选报告包含旧评分版本/)).toBeTruthy();
-  expect(screen.queryByText(/多提供商横向同源排榜对比/)).toBeNull();
+  expect(screen.queryByText(/同基准行为分对比/)).toBeNull();
   click("清空勾选");expect(screen.queryByText(/所选报告包含旧评分版本/)).toBeNull();
+});
+
+it.each([{comparison_key:"different"},{comparison_key:null},{verdict:"inconclusive" as const},{tier:"deep" as const}])("不同范围或未裁决报告禁止排榜 %j",overrides=>{
+  render(<ReportsHistoryView reports={[reportItem(),reportItem({id:"b",...overrides})]} onOpenReport={vi.fn()} onDeleteReport={vi.fn()}/>);
+  for(const checkbox of screen.getAllByRole("checkbox"))fireEvent.click(checkbox);
+  expect(screen.getByRole("status").textContent).toContain("同一基准");
+  expect(screen.queryByText(/同基准行为分对比/)).toBeNull();
 });
 
 it("任务监控呈现各阶段并提供取消入口", () => {

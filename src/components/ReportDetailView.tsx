@@ -1,6 +1,6 @@
 import React, { useMemo, useRef, useState } from "react";
 import {TraceDiagnosticsPanel} from "./TraceDiagnosticsPanel";
-import {anomalyLabel,comparisonPresentation,isScoredProbe,LOW_SIMILARITY_THRESHOLD,normalizeReportEvidence,probeDisplayNote,probeDisplayTitle,requestCompleted,SCORING_REVISION,visibleReportAlerts} from "../lib/reportPresentation";
+import {historyLabel,anomalyLabel,comparisonPresentation,isScoredProbe,HIGH_SIMILARITY_THRESHOLD,LOW_SIMILARITY_THRESHOLD,normalizeReportEvidence,probeDisplayNote,probeDisplayTitle,requestCompleted,SCORING_REVISION,visibleReportAlerts} from "../lib/reportPresentation";
 import {EvidenceSummaryPanel} from "./EvidenceSummaryPanel";
 import { toPng } from "html-to-image";
 import {
@@ -126,7 +126,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
       await new Promise<void>((resolve) =>
         requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
       );
-      const footerSummary = `${report.suspect_label} vs 参考 ${report.official_model_id} · ${legacy?"旧版报告 · D2 不可靠":`${formatReportScore(report)} (${vStyle.label})`}`;
+      const footerSummary = `${report.suspect_label} vs 参考 ${report.official_model_id} · ${legacy?historyLabel(report.scoring_revision):`${formatReportScore(report)} (${vStyle.label})`}`;
       const pages = await captureElementToA4PdfPages(
         captureRef.current,
         report.report_title,
@@ -244,7 +244,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
                 <span
                   className={`px-3 py-1 rounded-full text-xs font-bold border ${vStyle.bgClass}`}
                 >
-                  {legacy?"旧版报告 · D2 不可靠":vStyle.label}
+                  {legacy?historyLabel(report.scoring_revision):vStyle.label}
                 </span>
                 <span className="text-xs text-slate-400 font-mono">
                   {TIER_META[report.tier].title} · 种子 #{report.seed_hex} ·{" "}
@@ -300,7 +300,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
             {/* Big Similarity Score Box */}
             <div className="lg:w-72 shrink-0 bg-slate-950 border border-slate-800 rounded-2xl p-5 flex flex-col justify-center items-center text-center">
               <div className="text-xs font-medium text-slate-400 mb-1">
-                官方自洽校准同源相似度
+                {legacy?"历史分数":"综合行为分"}
               </div>
               <div
                 className={`text-5xl font-black tracking-tight ${vStyle.textClass}`}
@@ -311,13 +311,13 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
                 {report.verdict === "inconclusive" ? "有效证据不足，不提供统计区间" : `Bootstrap 95% CI [${report.ci_95_low.toFixed(1)}%, ${report.ci_95_high.toFixed(1)}%]`}
               </div>
               <div className="text-[11px] text-slate-500 mt-1">
-                未校准原始分 {report.raw_similarity.toFixed(1)}% · 共{" "}
+                已执行{" "}
                 {report.probe_items.length} 条探针
               </div>
 
               {!legacy&&report.dilution.is_diluted_bimodal && (
                 <div className="mt-3 w-full pt-3 border-t border-slate-800 text-xs text-orange-300 font-semibold">
-                  估算号池掺水率：
+                  本批样本低分簇占比{" "}
                   {(report.dilution.estimated_diluted_ratio * 100).toFixed(0)}%
                 </div>
               )}
@@ -363,10 +363,10 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
           <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5">
             <div className="flex items-center justify-between mb-2">
               <h3 className="text-sm font-bold text-slate-100">
-                六维校准指纹包络对比图
+                行为分与官方重复性
               </h3>
               <span className="text-[11px] text-slate-400">
-                以官方双次自洽均值归一化为 100%
+                仅显示覆盖达标的维度
               </span>
             </div>
             <DimensionRadarChart dimensions={report.dimension_scores} />
@@ -375,7 +375,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
           <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5">
             <div className="flex items-center justify-between mb-2">
               <h3 className="text-sm font-bold text-slate-100">
-                单请求首包延迟 (TTFT) × 相似度掺水聚类
+                单请求首包延迟 (TTFT) × 行为分
               </h3>
               <span className="text-[11px] font-mono text-slate-400">
                 {legacy?"历史聚类未重算":`ΔBIC = ${report.dilution.delta_bic.toFixed(1)}`}
@@ -390,15 +390,19 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
             <div className="bg-slate-950/80 border border-slate-800 rounded-xl p-3.5">
               <div className="font-semibold text-slate-200 mb-1">
-                GMM 双峰号池掺水聚类结论
+                样本分布与同题复测
               </div>
               <p className="text-slate-400 leading-relaxed">
-                {legacy?"当前证据资格已重新核验；聚类需要使用新规则生成报告后再判断。":report.dilution.summary}
+                {legacy?"历史聚类未按当前规则重算。":report.dilution.summary}
               </p>
+              {report.repeat_checks?.map(check=><details key={check.probe_id} className="mt-2 text-slate-300">
+                <summary className="cursor-pointer">{check.probe_id} · {check.similarity==null?"不可比":check.similarity.toFixed(1)+"%"} · {check.crossed?"跨簇":"未确认跨簇"}</summary>
+                <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-all">{check.trace.error || check.trace.text || JSON.stringify(check.trace.tool_calls)}</pre>
+              </details>)}
             </div>
             <div className="bg-slate-950/80 border border-slate-800 rounded-xl p-3.5">
               <div className="font-semibold text-slate-200 mb-1">
-                Tokenizer 计费斜率与套壳截距线性回归 (y = βx + α)
+                输入 Token 计量回归 · 仅供诊断
               </div>
               {report.tokenizer_regression ? (
                 <p className="text-slate-400 leading-relaxed font-mono">
@@ -422,9 +426,8 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
                 <tr className="border-b border-slate-800 text-slate-400">
                   <th className="py-2.5 pr-3">探测维度</th>
                   <th className="py-2.5 px-3">参与权重</th>
-                  <th className="py-2.5 px-3">原始匹配度</th>
-                  <th className="py-2.5 px-3">官方自洽上限</th>
-                  <th className="py-2.5 px-3 w-48">校准同源相似度</th>
+                   <th className="py-2.5 px-3">官方锚点均值</th>
+                  <th className="py-2.5 px-3 w-48">行为分</th>
                   <th className="py-2.5 px-3">{legacy?"原采样数":"可评分数"}</th>
                   <th className="py-2.5 pl-3">取证诊断</th>
                 </tr>
@@ -439,17 +442,12 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
                       {d.title}
                     </td>
                     <td className="py-3 px-3 font-mono text-slate-400">
-                      {d.active
+                      {d.active && d.weight_normalized>0
                         ? `${(d.weight_normalized * 100).toFixed(0)}%`
                         : "未计权"}
                     </td>
-                    <td className="py-3 px-3 font-mono text-slate-300">
-                      {d.probe_count > 0
-                        ? `${d.raw_similarity.toFixed(1)}%`
-                        : "-"}
-                    </td>
                     <td className="py-3 px-3 font-mono text-emerald-400/90">
-                      {d.official_self_baseline.toFixed(1)}%
+                      {d.planned_count===0?"—":d.official_self_baseline.toFixed(1)+"%"}
                     </td>
                     <td className="py-3 px-3">
                       {d.probe_count > 0 ? (
@@ -457,9 +455,9 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
                           <div className="flex-1 h-2 bg-slate-950 rounded-full overflow-hidden border border-slate-800">
                             <div
                               className={`h-full rounded-full ${
-                                d.calibrated_similarity >= 92
+                                d.calibrated_similarity >= HIGH_SIMILARITY_THRESHOLD
                                   ? "bg-emerald-500"
-                                  : d.calibrated_similarity >= 78
+                                  : d.calibrated_similarity >= LOW_SIMILARITY_THRESHOLD
                                   ? "bg-amber-500"
                                   : "bg-rose-500"
                               }`}
@@ -482,7 +480,14 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
                     <td className="py-3 px-3 font-mono text-slate-400">
                       {d.probe_count}
                     </td>
-                    <td className="py-3 pl-3 text-slate-400">{d.status_note}</td>
+                    <td className="py-3 pl-3 text-slate-400 min-w-60">
+                      {d.status_note}
+                      {d.tasks?.map(t=><div key={t.name} className="mt-2 border-t border-slate-800 pt-2">
+                        <span className="text-slate-200">{t.name} · {t.scored}/{t.planned} · {t.similarity==null?"未评分":t.similarity.toFixed(1)+"%"}</span>
+                        {t.official_correct!=null && t.suspect_correct!=null &&
+                          <div className="mt-1 text-slate-300">官方正确 {t.official_correct}/{t.scored} · 待测正确 {t.suspect_correct}/{t.scored}</div>}
+                      </div>)}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -494,7 +499,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
         {isRenderingPdf && (
           <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 space-y-3">
             <h3 className="text-sm font-bold text-slate-100">
-                关键差异探针双栏摘要（Top 6 低分样本）
+                探针摘要（含未评分记录，最多 6 条）
             </h3>
             <div className="space-y-3">
               {[...report.probe_items]
@@ -510,7 +515,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
                         [{p.probe_id}] {probeDisplayTitle(p)}
                       </div>
                       <div className="font-mono font-bold text-amber-300">
-                        {isScoredProbe(p)?`校准相似度 ${p.calibrated_similarity.toFixed(1)}%`:"证据不足，未评分"} · TTFT{" "}
+                        {isScoredProbe(p)?`行为分 ${p.calibrated_similarity.toFixed(1)}%`:"证据不足，未评分"} · TTFT{" "}
                         {p.suspect_trace.timing.ttft_ms.toFixed(0)}ms
                       </div>
                     </div>
@@ -556,7 +561,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
               探针样本双栏对照（默认按差异程度排序）
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              请求状态表示接口是否完成；答案对比表示响应内容的差异。低相似度不等于请求失败，也不能单独证明模型被替换。
+              请求状态显示接口是否完成。确定题按两端共同通过计分，低分不能单独证明模型被替换。
             </p>
           </div>
 
@@ -572,8 +577,8 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
               <option value="all">全部六维探针</option>
               <option value="lexical_style">D1 词法微习惯</option>
               <option value="logprobs_dist">D2 概率散度</option>
-              <option value="tokenizer_wrapper">D3 分词与套壳</option>
-              <option value="thinking_chain">D4 思考链验真</option>
+              <option value="tokenizer_wrapper">D3 字符与指令</option>
+              <option value="thinking_chain">D4 多步推理</option>
               <option value="capability_tool">D5 能力与工具</option>
               <option value="long_context_vision">D6 长上下文与视觉</option>
             </select>
@@ -582,7 +587,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
               [
                 { k: "all", lbl: "全部样本" },
                 { k: "anomaly", lbl: "仅差异/待核查项" },
-                { k: "diluted_cluster", lbl: "仅掺水劣化簇" },
+                { k: "diluted_cluster", lbl: "仅低分簇" },
               ] as const
             ).map((btn) => (
               <button
@@ -611,9 +616,9 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
               const comparison=comparisonPresentation(item);
               const scored=isScoredProbe(item);
               const scoreBadgeColor =
-                !scored ? "text-slate-300 bg-slate-500/10 border-slate-500/30" : item.calibrated_similarity >= 90
+                !scored ? "text-slate-300 bg-slate-500/10 border-slate-500/30" : item.calibrated_similarity >= HIGH_SIMILARITY_THRESHOLD
                   ? "text-emerald-400 bg-emerald-500/10 border-emerald-500/30"
-                  : item.calibrated_similarity >= 75
+                  : item.calibrated_similarity >= LOW_SIMILARITY_THRESHOLD
                   ? "text-amber-400 bg-amber-500/10 border-amber-500/30"
                   : "text-rose-400 bg-rose-500/10 border-rose-500/30";
 
@@ -663,7 +668,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
                       <span
                         className={`px-2.5 py-0.5 rounded-lg font-mono font-bold border ${scoreBadgeColor}`}
                       >
-                        {scored?`相似度 ${item.calibrated_similarity.toFixed(1)}%`:"未评分"}
+                        {scored?`行为分 ${item.calibrated_similarity.toFixed(1)}%`:"未评分"}
                       </span>
                     </div>
                   </button>
@@ -706,7 +711,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
                           {item.official_trace.thinking_text && (
                             <div className="bg-slate-950 border border-dashed border-violet-500/30 rounded-lg p-2.5">
                               <div className="text-[10px] font-semibold text-violet-300 mb-1">
-                                [原生 Thinking 思考链 ·{" "}
+                                [协议返回的思考内容或摘要 ·{" "}
                                 {item.official_trace.thinking_text.length} 字符]
                               </div>
                               <pre className="whitespace-pre-wrap font-mono text-[11px] text-slate-400 max-h-36 overflow-y-auto">
@@ -748,8 +753,8 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
                               <div className="text-[10px] font-semibold text-violet-300 mb-1">
                                 [
                                 {item.suspect_trace.has_faked_think_tag
-                                  ? "正文内嵌 <think> 伪标签"
-                                  : "原生 Thinking 思考链"}{" "}
+                                  ? "正文内嵌 <think> 标签"
+                                  : "协议返回的思考内容或摘要"}{" "}
                                 · {item.suspect_trace.thinking_text.length} 字符]
                               </div>
                               <pre className="whitespace-pre-wrap font-mono text-[11px] text-slate-400 max-h-36 overflow-y-auto">

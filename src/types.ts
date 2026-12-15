@@ -205,6 +205,8 @@ export interface DilutionAnalysis {
 }
 
 export interface DimensionScore {
+  planned_count?: number;
+  tasks?: Array<{name:string;planned:number;scored:number;similarity:number|null;official_correct:number|null;suspect_correct:number|null}>;
   dimension: ProbeDimension;
   code: string;
   title: string;
@@ -218,6 +220,9 @@ export interface DimensionScore {
 }
 
 export interface ProbeComparisonItem {
+  task?:string;
+  official_correct?:boolean|null;
+  suspect_correct?:boolean|null;
   scoring_status?:ScoringStatus|null;
   scoring_note?:string|null;
   probe_id: string;
@@ -237,6 +242,7 @@ export interface ProbeComparisonItem {
 }
 
 export interface AuditReport {
+  repeat_checks?: Array<{probe_id:string;trace:CanonicalTrace;similarity:number|null;crossed:boolean}>;
   scoring_revision?:number;
   evidence_summary?:EvidenceSummary;
   id: string;
@@ -269,9 +275,10 @@ export interface AuditReport {
 }
 
 export type ScoringStatus="scored"|"request_failed"|"parameter_mismatch"|"empty_response"|"missing_logprobs"|"invalid_logprobs"|"missing_calibration";
-export type EvidenceSummary=Record<ScoringStatus|"total",number>;
+export type EvidenceSummary=Record<ScoringStatus|"total",number>&{not_run?:number};
 
 export interface AuditReportListItem {
+  comparison_key?: string|null;
   scoring_revision?:number;
   id: string;
   report_title: string;

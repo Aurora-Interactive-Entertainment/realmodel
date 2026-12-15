@@ -45,7 +45,15 @@ pub fn comparison_label(item:&ProbeComparisonItem)->&'static str {
         ScoringStatus::MissingCalibration=>return "缺少有效自洽校准，未评分",
         ScoringStatus::Scored=>{}
     }
-    if item.anomaly_tags.iter().any(|tag|tag=="TIE_BREAKER_DIVERGED") {"选择偏好不同"} else {"请结合回答内容与相似度判断"}
+    match (item.official_correct,item.suspect_correct) {
+        (Some(true),Some(true))=>"两端均通过",
+        (Some(true),Some(false))=>"官方通过，待测未通过",
+        (Some(false),Some(true))=>"官方未通过，待测通过",
+        (Some(false),Some(false))=>"两端均未通过",
+        _ if item.anomaly_tags.iter().any(|tag|tag=="CHOICE_UNCLEAR")=>"选择不明确",
+        _ if item.anomaly_tags.iter().any(|tag|tag=="TIE_BREAKER_DIVERGED")=>"选择偏好不同",
+        _=>"请结合回答内容与相似度判断",
+    }
 }
 
 pub fn display_title(item:&ProbeComparisonItem)->String {

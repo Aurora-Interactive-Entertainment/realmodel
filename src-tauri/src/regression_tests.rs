@@ -19,10 +19,11 @@ pub(crate) fn answer_for(probe: &CanonicalProbeRequest) -> CanonicalTrace {
         },
         ProbeRubric::TieBreakerChoice { valid_tokens } => valid_tokens[0].clone(),
         ProbeRubric::BpeBoundaryExact { expected_answer } => expected_answer.clone(),
-        ProbeRubric::SystemPromptSniffer { canary_token, .. } => format!("{} {}", "word ".repeat(100), canary_token),
-        ProbeRubric::ThinkingVerification { expected_final_token, intermediate_milestones } => format!("{} {}", intermediate_milestones.join(" "), expected_final_token),
+        ProbeRubric::TokenizerCalibration {script_kind} => format!("COUNT={}; TAG={}",script_kind.strip_prefix("mixed_len_").unwrap(),probe.user_prompt.split("TAG=").nth(1).unwrap().split('`').next().unwrap()),
+        ProbeRubric::SystemPromptSniffer { canary_token, .. } => (1..=6).map(|i|format!("{i}. {}{}", "word ".repeat(16),if i==6 {canary_token} else {"."})).collect::<Vec<_>>().join("\n"),
+        ProbeRubric::ThinkingVerification { expected_final_token, intermediate_milestones } => format!("R1 = {}\nR2 = {}\n{}", intermediate_milestones[0],intermediate_milestones[1], expected_final_token),
         ProbeRubric::CapabilityExact { expected_answers } => expected_answers.join(" "),
-        ProbeRubric::LongContextNeedles { depth_facts, combined_checksum } => format!("{} {}", depth_facts.iter().map(|(_,v)| v.as_str()).collect::<Vec<_>>().join(" "), combined_checksum),
+        ProbeRubric::LongContextNeedles { depth_facts, combined_checksum } => format!("{}\n{}", depth_facts.iter().map(|(_,v)| v.as_str()).collect::<Vec<_>>().join(" "), combined_checksum),
         ProbeRubric::SyntheticVisionCount { expected_code, .. } => expected_code.clone(),
         ProbeRubric::NativeToolCall { expected_tool_name, expected_key_values, .. } => {
             let arguments: serde_json::Map<String, serde_json::Value> = expected_key_values.iter().map(|(key,value)| {
@@ -119,6 +120,35 @@ fn report_presentation_separates_request_completion_from_observed_choice_differe
 }
 
 #[test]
+fn comparisons_require_same_baseline_tier_and_scorable_set() {
+    use crate::evidence::comparison_key;
+    let (s,r,t)=fixture();
+    let mut a=report(&s,&r,&t);
+    let key=comparison_key(&a).unwrap();
+    a.probe_items.reverse();
+    assert_eq!(comparison_key(&a).unwrap(),key);
+    a.probe_items[0].suspect_trace.error=Some("不可用".into());
+    assert_ne!(comparison_key(&a).unwrap(),key);
+    a.probe_items[0].suspect_trace.error=None;
+    a.tier=AuditTier::Deep;
+    assert_ne!(comparison_key(&a).unwrap(),key);
+    a.tier=AuditTier::Quick;
+    a.baseline_id.push('x');
+    assert_ne!(comparison_key(&a).unwrap(),key);
+    a.early_stopped=true;
+    assert!(comparison_key(&a).is_none());
+    a.early_stopped=false;
+    a.scoring_revision=2;
+    assert!(comparison_key(&a).is_none());
+    crate::evidence::annotate_report(&mut a);
+    assert_eq!(a.evidence_summary.invalid_logprobs,0);
+    for text in [crate::export::render_json_report(&a).unwrap(),crate::export::render_markdown_report(&a),crate::export::render_standalone_html_report(&a)] {
+        assert!(text.contains("历史统计未按当前规则重算"));
+        assert!(!text.contains("综合结论不可靠"));
+    }
+}
+
+#[test]
 fn failed_requests_must_not_prove_model_replacement() {
     let (summary, records, mut traces) = fixture();
     for trace in &mut traces { trace.error = Some("HTTP 401".into()); }
@@ -133,7 +163,7 @@ fn failed_tool_requests_must_not_be_classified_as_missing_capability() {
         if !record.probe.tools.is_empty() { *trace = CanonicalTrace { error: Some("连接超时".into()), ..Default::default() }; }
     }
     let result = report(&summary,&records,&traces);
-    assert_eq!(result.verdict,VerdictLevel::Authentic);
+    assert_eq!(result.verdict,VerdictLevel::Inconclusive);
     assert!(!result.red_line_alerts.iter().any(|alert|alert.code=="NATIVE_TOOL_MISSING"));
     assert!(result.red_line_alerts.iter().any(|alert|alert.code=="PARTIAL_EVIDENCE"));
 }
@@ -176,10 +206,14 @@ fn native_tools_must_validate_boolean_and_numeric_types() {
         ..Default::default()
     };
     assert_eq!(compare_trace_pair(&record.probe, &good, &good).raw_similarity, 1.0);
+    let mut duplicate=good.clone();
+    duplicate.tool_calls.push(good.tool_calls[0].clone());
+    assert_eq!(compare_trace_pair(&record.probe,&duplicate,&duplicate).raw_similarity,0.0);
     for (key, wrong) in [("dry_run", serde_json::json!(false)), ("dry_run", serde_json::json!("true")),
         ("latency_threshold_ms", serde_json::json!("200"))] {
         let mut bad = good.clone();
         bad.tool_calls[0].arguments_json.as_mut().unwrap()[key] = wrong;
+        assert_eq!(compare_trace_pair(&record.probe,&bad,&good).raw_similarity,0.0);
         assert!(compare_trace_pair(&record.probe, &good, &bad).raw_similarity < 0.9, "未拦截字段 {key}");
     }
 }
