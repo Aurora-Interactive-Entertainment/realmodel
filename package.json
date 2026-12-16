@@ -1,7 +1,7 @@
 {
   "name": "realmodel",
   "private": true,
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "RealModel - LLM Authenticity & Official Similarity Verification Suite",
   "type": "module",
   "scripts": {

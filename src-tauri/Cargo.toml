@@ -1,6 +1,6 @@
 [package]
 name = "realmodel"
-version = "0.1.1"
+version = "0.1.2"
 description = "RealModel - LLM Authenticity & Official Similarity Verification Desktop Suite"
 authors = ["RealModel Team"]
 edition = "2021"
