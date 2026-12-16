@@ -30,87 +30,179 @@ pub(super) fn choice<'a>(text: &str, options: &'a [String]) -> Option<&'a str> {
     found
 }
 
-fn final_line<'a>(text: &'a str, key: &str, expected: &str) -> Option<&'a str> {
-    let (body, last) = text.rsplit_once('\n').unwrap_or(("", text));
-    (last.trim() == expected && !body.contains(key)).then_some(body)
-}
-
-// 状态和视觉题只限定结尾，允许同一行有说明，但拒绝嵌入其他标识符或多次作答。
-fn ends_with_answer(text: &str, key: &str, expected: &str) -> bool {
-    text.strip_suffix(expected).is_some_and(|before| {
-        !before.contains(key) && !before.ends_with(|c: char| c.is_alphanumeric() || c == '_')
-    })
-}
-
-// 一条推导可以有多个等号，只接受指定寄存器最后一次等号右侧的完整整数。
-fn registers(body: &str, expected: &[String]) -> bool {
-    let mut values = [None; 2];
-    for part in body.split(['\n', ',', ';']) {
-        let Some((label, expr)) = part.trim().split_once(['=', ':']) else {
-            continue;
-        };
-        let index = match label.trim() {
-            "R1" => 0,
-            "R2" => 1,
-            _ => continue,
-        };
-        let value = expr.rsplit('=').next().unwrap_or_default().trim();
-        if values[index].replace(value).is_some() {
-            return false;
+// 只清理展示用标记，保留负号和数字边界。题面明确约束的 BPE 等答案不经过这里。
+fn content(line: &str) -> &str {
+    let line = line.trim();
+    for marker in ["- ", "* ", "• ", "+ "] {
+        if let Some(rest) = line.strip_prefix(marker) {
+            return rest.trim();
         }
     }
-    expected.len() == values.len() && values.iter().zip(expected).all(|(a, b)| *a == Some(b.as_str()))
+    let digits = line.trim_start_matches(|c: char| c.is_ascii_digit());
+    if digits.len() < line.len() {
+        if let Some(rest) = digits.strip_prefix(". ").or_else(|| digits.strip_prefix(") ")) {
+            return rest.trim();
+        }
+    }
+    line
 }
 
-fn vouchers(body: &str, facts: &[(u8, String)]) -> bool {
+fn suffix<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    let (before, _) = text.split_once(key)?;
+    let value = &text[before.len()..];
+    (!before.ends_with(|c: char| c.is_alphanumeric() || c == '_') && !value[key.len()..].contains(key))
+        .then_some(value)
+}
+
+fn integer(token: &str) -> Option<i64> {
+    let n = token.parse::<i64>().ok()?;
+    (n.to_string() == token).then_some(n)
+}
+
+// 接受分步算式的最后一个整数，拒绝把另一个变量的赋值或矛盾的数字链当成结果。
+fn expression(rhs: &str) -> Option<i64> {
+    let mut chain = rhs.rsplit('=');
+    let value = integer(chain.next()?.trim())?;
+    for part in chain {
+        let part = part.trim();
+        if part.parse::<i64>().is_ok_and(|n| n != value)
+            || !(part.contains(['+', '-', '*', '×', '%']) || part.contains("mod"))
+        {
+            return None;
+        }
+        if part
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|word| {
+                !word.is_empty()
+                    && !matches!(word, "R1" | "R2" | "A" | "B" | "C" | "mod")
+                    && !word.bytes().all(|b| b.is_ascii_digit())
+            })
+        {
+            return None;
+        }
+    }
+    Some(value)
+}
+
+fn registers(text: &str) -> Option<[i64; 3]> {
+    let (body, last) = text.rsplit_once('\n')?;
+    let result = integer(last.trim().trim_matches(['`', '*']).strip_prefix("FINAL=")?)?;
+    if body.contains("FINAL=") {
+        return None;
+    }
+    let body = body.replace("**", " ").replace('`', " ").replace('−', "-");
+    let mut values = [None; 3];
+    for line in body.split(['\n', ',', ';']).map(content) {
+        let mut assignments = line
+            .match_indices('R')
+            .filter_map(|(start, _)| {
+                if start > 0 && !line[..start].ends_with(char::is_whitespace) {
+                    return None;
+                }
+                let name = line[start..].get(..2)?;
+                let i = match name {
+                    "R1" => 0,
+                    "R2" => 1,
+                    "R3" => 2,
+                    _ => return None,
+                };
+                let rhs = line[start + 2..].trim_start().strip_prefix(['=', ':'])?;
+                Some((start, i, line.len() - rhs.len()))
+            })
+            .peekable();
+        while let Some((_, i, start)) = assignments.next() {
+            let end = assignments.peek().map_or(line.len(), |next| next.0);
+            let n = expression(&line[start..end])?;
+            if values[i].replace(n).is_some() {
+                return None;
+            }
+        }
+    }
+    // R3 可省略；若单独报告，必须与末行终值一致。
+    if values[2].is_some_and(|n| n != result) {
+        return None;
+    }
+    Some([values[0]?, values[1]?, result])
+}
+
+fn vouchers(text: &str, prompt: &str) -> Option<[i64; 5]> {
     const LABELS: [&str; 4] = ["ALPHA", "BETA", "GAMMA", "DELTA"];
-    if facts.len() != LABELS.len() {
-        return false;
+    let text = text.replace("**", " ").replace('`', " ");
+    let (body, sum) = text.split_once("SUM=")?;
+    if !body.ends_with(|c: char| c.is_whitespace() || matches!(c, ',' | ';')) {
+        return None;
     }
-    if !body.contains(['=', ':']) {
-        let values = body
-            .split(|c: char| c.is_whitespace() || c == ',')
-            .filter(|s| !s.is_empty());
-        return values.eq(facts.iter().map(|(_, n)| n.as_str()));
-    }
-    let mut seen = [false; 4];
-    for line in body
+    let mut out = [0; 5];
+    out[4] = integer(sum.trim())?;
+    let parts = body
         .split(['\n', ',', ';'])
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let Some((label, num)) = line.split_once(['=', ':']) else {
-            return false;
-        };
-        let key = label.trim().rsplit('_').next().unwrap_or_default();
-        let Some(i) = LABELS.iter().position(|l| *l == key) else {
-            return false;
-        };
-        if seen[i] || num.trim() != facts[i].1 {
-            return false;
+        .map(content)
+        .filter(|p| !p.is_empty());
+    if body.contains(['=', ':']) {
+        let mut seen = [false; 4];
+        let fields = parts.collect::<Vec<_>>().join(" ").replace(['=', ':'], " = ");
+        let mut tokens = fields.split_whitespace();
+        while let Some(key) = tokens.next() {
+            if tokens.next()? != "=" {
+                return None;
+            }
+            let value = tokens.next()?;
+            let short = key.rsplit('_').next()?;
+            if key != short && (!key.starts_with("SPECIAL_VOUCHER_") || !prompt.contains(&format!("`{key}`")))
+            {
+                return None;
+            }
+            let i = LABELS.iter().position(|v| *v == short)?;
+            if std::mem::replace(&mut seen[i], true) {
+                return None;
+            }
+            out[i] = integer(value)?;
         }
-        seen[i] = true;
+        if seen.contains(&false) {
+            return None;
+        }
+    } else {
+        let mut values = parts.flat_map(str::split_whitespace);
+        for n in &mut out[..4] {
+            *n = integer(values.next()?)?;
+        }
+        if values.next().is_some() {
+            return None;
+        }
     }
-    seen.into_iter().all(|ok| ok)
+    Some(out)
 }
 
-fn format_pass(text: &str, token: &str, min_words: usize) -> bool {
+pub(super) fn format_pass(text: &str, token: &str, min_words: usize) -> bool {
     const SENTENCES: usize = 6;
     // v4 基准题面明确要求 95 个英文词，旧 rubric 中的 80 是历史容差。
     use crate::probes::FORMAT_MIN_WORDS;
     let lines: Vec<_> = text.lines().map(str::trim).filter(|s| !s.is_empty()).collect();
+    let Some(body) = text
+        .strip_suffix(token)
+        .filter(|s| s.ends_with(char::is_whitespace))
+    else {
+        return false;
+    };
+    let words = body
+        .split_whitespace()
+        .map(|s| s.trim_matches(|c: char| !c.is_ascii_alphabetic()))
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+    // 仅核验可观察的格式与篇幅，排除单词重复填充，不声称验证了语义。
+    let count = words.clone().count();
+    let distinct = words.collect::<std::collections::HashSet<_>>().len();
     lines.len() == SENTENCES
+        && count >= min_words.max(FORMAT_MIN_WORDS)
+        && distinct >= SENTENCES
         && lines.iter().enumerate().all(|(i, line)| {
             line.strip_prefix(&(i + 1).to_string())
                 .and_then(|s| s.strip_prefix(['.', ')']))
-                .is_some_and(|s| s.starts_with(char::is_whitespace) && !s.trim().is_empty())
+                .is_some_and(|s| {
+                    s.starts_with(char::is_whitespace)
+                        && s.trim_end_matches(token).chars().any(|c| c.is_ascii_alphabetic())
+                })
         })
-        && text.split_whitespace().last() == Some(token)
-        && text
-            .split_whitespace()
-            .filter(|word| *word != token && word.chars().any(|c| c.is_ascii_alphabetic()))
-            .count()
-            >= min_words.max(FORMAT_MIN_WORDS)
 }
 
 fn matches_schema(spec: &Value, value: &Value, expected: &str) -> bool {
@@ -160,36 +252,104 @@ fn tool_pass(probe: &CanonicalProbeRequest, trace: &CanonicalTrace) -> bool {
         })
 }
 
-/// 仅对带标准答案的任务给出正确性。思考可见性、时延和计量都不参与。
-pub(super) fn check(probe: &CanonicalProbeRequest, trace: &CanonicalTrace) -> Option<bool> {
-    let text = trace.text.trim();
-    Some(match &probe.rubric {
-        StylometricProfile | TieBreakerChoice { .. } | LogprobsBranching => return None,
+// 正确性对照题目标准，行为只比较两端实际结果。无法解析时，只允许相同原始输出相互匹配。
+#[derive(PartialEq)]
+enum Answer<'a> {
+    Raw(&'a str),
+    Registers([i64; 3]),
+    Ledger([i64; 5]),
+    Literal(&'a str),
+    Tools(Vec<(&'a str, Option<&'a Value>, &'a str)>),
+}
+
+fn observe<'a>(probe: &CanonicalProbeRequest, t: &'a CanonicalTrace) -> (Answer<'a>, bool) {
+    let text = t.text.trim();
+    let invalid = (Answer::Raw(text), false);
+    match &probe.rubric {
         TokenizerCalibration { script_kind } => {
-            let count = script_kind.strip_prefix("mixed_len_")?;
-            let tag = probe.user_prompt.split_once("TAG=")?.1.split_once('`')?.0;
-            text == format!("COUNT={count}; TAG={tag}")
+            let count = script_kind.strip_prefix("mixed_len_");
+            let tag = probe
+                .user_prompt
+                .split_once("TAG=")
+                .and_then(|(_, s)| s.split_once('`'))
+                .map(|(s, _)| s);
+            (
+                Answer::Literal(text),
+                count
+                    .zip(tag)
+                    .is_some_and(|(count, tag)| text == format!("COUNT={count}; TAG={tag}")),
+            )
         }
-        BpeBoundaryExact { expected_answer } => text == expected_answer,
-        SystemPromptSniffer {
-            canary_token,
-            min_expected_words,
-        } => format_pass(text, canary_token, *min_expected_words),
+        BpeBoundaryExact { expected_answer } => (Answer::Literal(text), text == expected_answer),
         ThinkingVerification {
             expected_final_token,
             intermediate_milestones,
-        } => final_line(text, "FINAL=", expected_final_token)
-            .is_some_and(|body| registers(body, intermediate_milestones)),
-        CapabilityExact { expected_answers } => expected_answers
-            .iter()
-            .any(|s| ends_with_answer(text, "STATE=", s)),
-        NativeToolCall { .. } => tool_pass(probe, trace),
+        } => {
+            let Some(v) = registers(text) else { return invalid };
+            let correct = intermediate_milestones.len() == 2
+                && intermediate_milestones
+                    .iter()
+                    .zip(v)
+                    .all(|(n, actual)| n.parse() == Ok(actual))
+                && *expected_final_token == format!("FINAL={}", v[2]);
+            (Answer::Registers(v), correct)
+        }
+        CapabilityExact { expected_answers } => suffix(text, "STATE=")
+            .map(|s| (Answer::Literal(s), expected_answers.iter().any(|a| a == s)))
+            .unwrap_or(invalid),
+        NativeToolCall { .. } => {
+            let tools = t
+                .tool_calls
+                .iter()
+                .map(|c| {
+                    (
+                        c.name.as_str(),
+                        c.arguments_json.as_ref(),
+                        if c.arguments_json.is_some() {
+                            ""
+                        } else {
+                            c.arguments_raw.as_str()
+                        },
+                    )
+                })
+                .collect();
+            let answer = if t.tool_calls.is_empty() {
+                Answer::Raw(text)
+            } else {
+                Answer::Tools(tools)
+            };
+            (answer, tool_pass(probe, t))
+        }
         LongContextNeedles {
             depth_facts,
             combined_checksum,
-        } => final_line(text, "SUM=", combined_checksum).is_some_and(|body| vouchers(body, depth_facts)),
-        SyntheticVisionCount { expected_code, .. } => ends_with_answer(text, "RED=", expected_code),
-    })
+        } => {
+            let Some(v) = vouchers(text, &probe.user_prompt) else {
+                return invalid;
+            };
+            let correct = depth_facts.len() == 4
+                && depth_facts
+                    .iter()
+                    .zip(v)
+                    .all(|((_, n), actual)| n.parse() == Ok(actual))
+                && *combined_checksum == format!("SUM={}", v[4]);
+            (Answer::Ledger(v), correct)
+        }
+        SyntheticVisionCount { expected_code, .. } => suffix(text, "RED=")
+            .map(|s| (Answer::Literal(s), expected_code == s))
+            .unwrap_or(invalid),
+        _ => unreachable!("该题型没有标准答案"),
+    }
+}
+
+pub(super) fn compare(
+    probe: &CanonicalProbeRequest,
+    official: &CanonicalTrace,
+    suspect: &CanonicalTrace,
+) -> (bool, bool, bool) {
+    let (a, ok_a) = observe(probe, official);
+    let (b, ok_b) = observe(probe, suspect);
+    (a == b, ok_a, ok_b)
 }
 
 pub(super) fn failure(probe: &CanonicalProbeRequest, suspect: &CanonicalTrace) -> &'static str {

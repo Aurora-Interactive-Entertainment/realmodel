@@ -4,7 +4,8 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
-pub const SCORING_REVISION: u32 = 3;
+pub const SCORING_REVISION: u32 = 4;
+const STORED_EVIDENCE_REVISION:u32=3;
 pub const ALIGNED_PROBABILITY_REVISION: u32 = 2;
 pub const MIN_COVERAGE_PERCENT: usize = 80;
 
@@ -200,7 +201,8 @@ impl EvidenceSummary {
 
 /// 读取历史报告时只核验证据资格；不篡改原始统计版本、响应或分数。
 pub fn annotate_report(report: &mut AuditReport) {
-    if report.scoring_revision >= SCORING_REVISION {
+    // v3 起报告保存了原始评分资格和早停分母，不能用新版规则覆盖历史计数。
+    if report.scoring_revision >= STORED_EVIDENCE_REVISION {
         return;
     }
     for item in &mut report.probe_items {

@@ -206,7 +206,17 @@ export interface DilutionAnalysis {
 
 export interface DimensionScore {
   planned_count?: number;
-  tasks?: Array<{name:string;planned:number;scored:number;similarity:number|null;official_correct:number|null;suspect_correct:number|null}>;
+  tasks?: Array<{
+    name:string;
+    planned:number;
+    scored:number;
+    similarity:number|null;
+    official_correct:number|null;
+    suspect_correct:number|null;
+    evaluated?:number;
+    capability_delta_pp?:number|null;
+    format_passed?:[number,number]|null;
+  }>;
   dimension: ProbeDimension;
   code: string;
   title: string;
@@ -242,6 +252,13 @@ export interface ProbeComparisonItem {
 }
 
 export interface AuditReport {
+  observed_behavior?:{observed:number;minimum:number;maximum:number}|null;
+  performance?:{
+    evaluated:number;
+    official_correct:number;
+    suspect_correct:number;
+    capability_delta_pp:number;
+  }|null;
   repeat_checks?: Array<{probe_id:string;trace:CanonicalTrace;similarity:number|null;crossed:boolean}>;
   scoring_revision?:number;
   evidence_summary?:EvidenceSummary;

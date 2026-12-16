@@ -867,7 +867,7 @@ export const AuditWizardView: React.FC<AuditWizardViewProps> = ({
             </label>
 
             <p className="basis-full text-xs leading-relaxed text-slate-400">
-              总体及各计划维度均需达到 80% 才能裁决。仅在检出双峰时自动复测同题，最多追加 6 次待测请求，可能产生额外费用。
+              总体、各维度和题型的覆盖均须达到 80%。D2 须有三个官方锚点分别达到 90%。仅在能够裁决且检出双峰时自动复测，最多追加 6 次待测请求，可能产生额外费用。
             </p>
 
             {refMode === "live_endpoint" && (

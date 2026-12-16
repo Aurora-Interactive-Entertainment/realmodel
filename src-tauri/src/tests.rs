@@ -58,8 +58,8 @@ fn cluster_items() -> Vec<ProbeComparisonItem> {
         let mut suspect = trace.clone();
         suspect.timing.ttft_ms = if fake {165.0} else {440.0};
         ProbeComparisonItem {scoring_status:None,scoring_note:None,probe_id:format!("p{i}"), title:"聚类样本".into(), stage:1,
-            task:"风格".into(),official_correct:None,suspect_correct:None,
-            dimension:ProbeDimension::LexicalStyle, prompt_preview:String::new(),full_prompt:String::new(),
+            task:"中间值与终值".into(),official_correct:Some(true),suspect_correct:Some(!fake),
+            dimension:ProbeDimension::ThinkingChain, prompt_preview:String::new(),full_prompt:String::new(),
             raw_similarity:score,calibrated_similarity:score,js_divergence:None,cluster_label:String::new(),
             anomaly_tags:vec![],forensic_note:String::new(),official_trace:trace,suspect_trace:suspect }
     }).collect()
@@ -112,7 +112,7 @@ fn joint_gmm_uses_latency_and_rejects_dimension_confounding() {
     assert!((gmm::analyze_channel_dilution(&mut different_latency).delta_bic-result.delta_bic).abs() > 1.0);
     let mut task_split=mixed.clone();
     for item in &mut task_split {
-        if item.calibrated_similarity<70.0 {item.task="等优先级选择".into();}
+        if item.calibrated_similarity<70.0 {item.task="另一题型".into();}
     }
     assert!(!gmm::analyze_channel_dilution(&mut task_split).is_diluted_bimodal);
     assert!(task_split.iter().all(|p|p.cluster_label=="observed"));

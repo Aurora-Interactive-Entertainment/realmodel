@@ -20,7 +20,14 @@ pub(crate) fn answer_for(probe: &CanonicalProbeRequest) -> CanonicalTrace {
         ProbeRubric::TieBreakerChoice { valid_tokens } => valid_tokens[0].clone(),
         ProbeRubric::BpeBoundaryExact { expected_answer } => expected_answer.clone(),
         ProbeRubric::TokenizerCalibration {script_kind} => format!("COUNT={}; TAG={}",script_kind.strip_prefix("mixed_len_").unwrap(),probe.user_prompt.split("TAG=").nth(1).unwrap().split('`').next().unwrap()),
-        ProbeRubric::SystemPromptSniffer { canary_token, .. } => (1..=6).map(|i|format!("{i}. {}{}", "word ".repeat(16),if i==6 {canary_token} else {"."})).collect::<Vec<_>>().join("\n"),
+        ProbeRubric::SystemPromptSniffer { canary_token, .. } => [
+            "Modern processors share the last level cache between several cores to reduce the number of expensive memory accesses.",
+            "Each cache line contains a contiguous range of addresses so nearby reads can reuse the same fetched bytes.",
+            "Accessing adjacent elements of an array can therefore benefit from the remaining data inside a recently fetched line.",
+            "When two cores write to separate fields in one line the coherence protocol may repeatedly invalidate their copies.",
+            "Keeping frequently modified fields on separate lines can reduce this traffic when many threads run at once.",
+            "Measure cache misses and elapsed time under realistic workloads before deciding whether additional padding improves performance",
+        ].iter().enumerate().map(|(i,line)|format!("{}. {line}",i+1)).collect::<Vec<_>>().join("\n")+" "+canary_token,
         ProbeRubric::ThinkingVerification { expected_final_token, intermediate_milestones } => format!("R1 = {}\nR2 = {}\n{}", intermediate_milestones[0],intermediate_milestones[1], expected_final_token),
         ProbeRubric::CapabilityExact { expected_answers } => expected_answers.join(" "),
         ProbeRubric::LongContextNeedles { depth_facts, combined_checksum } => format!("{}\n{}", depth_facts.iter().map(|(_,v)| v.as_str()).collect::<Vec<_>>().join(" "), combined_checksum),
@@ -208,7 +215,8 @@ fn native_tools_must_validate_boolean_and_numeric_types() {
     assert_eq!(compare_trace_pair(&record.probe, &good, &good).raw_similarity, 1.0);
     let mut duplicate=good.clone();
     duplicate.tool_calls.push(good.tool_calls[0].clone());
-    assert_eq!(compare_trace_pair(&record.probe,&duplicate,&duplicate).raw_similarity,0.0);
+    let same=compare_trace_pair(&record.probe,&duplicate,&duplicate);
+    assert_eq!((same.raw_similarity,same.official_correct,same.suspect_correct),(1.0,Some(false),Some(false)));
     for (key, wrong) in [("dry_run", serde_json::json!(false)), ("dry_run", serde_json::json!("true")),
         ("latency_threshold_ms", serde_json::json!("200"))] {
         let mut bad = good.clone();

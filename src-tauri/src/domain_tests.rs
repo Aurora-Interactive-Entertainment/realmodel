@@ -61,7 +61,14 @@ fn exact_tasks_reject_substrings_shared_errors_and_unbound_numbers() {
             _=>{}
         }
         bad.text=format!("{}0",good.text);
-        assert_eq!(compare_trace_pair(&p,&bad,&bad).raw_similarity,0.0,"{}",p.probe_id);
+        let same=compare_trace_pair(&p,&bad,&bad);
+        assert_eq!(same.raw_similarity,1.0,"{}",p.probe_id);
+        if matches!(p.rubric,ProbeRubric::SystemPromptSniffer{..}) {
+            assert_eq!(same.official_correct,None);
+            assert!(same.anomaly_tags.iter().any(|tag|tag=="VERBOSITY_SUPPRESSED"));
+        } else {
+            assert_eq!((same.official_correct,same.suspect_correct),(Some(false),Some(false)),"{}",p.probe_id);
+        }
         assert_eq!(compare_trace_pair(&p,&good,&good).raw_similarity,1.0,"{}",p.probe_id);
     }
 }

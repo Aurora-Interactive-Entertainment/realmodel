@@ -57,7 +57,7 @@ async fn reference_locked_budget_retries_without_changing_the_comparison_conditi
     }
 }
 
-fn deep_fixture()->(OfficialBaselineSummary,Vec<BaselineProbeRecord>,Vec<CanonicalTrace>) {
+pub(crate) fn deep_fixture()->(OfficialBaselineSummary,Vec<BaselineProbeRecord>,Vec<CanonicalTrace>) {
     let (mut summary,old,_)=crate::regression_tests::fixture();
     let records:Vec<_>=generate_probe_suite(AuditTier::Deep,true,derive_seed_bytes(Some("100条证据复现")).1).into_iter().map(|mut p| {
         p.execution=old[0].probe.execution.clone();let t=crate::regression_tests::answer_for(&p);
@@ -69,7 +69,7 @@ fn deep_fixture()->(OfficialBaselineSummary,Vec<BaselineProbeRecord>,Vec<Canonic
     (summary,records,traces)
 }
 
-fn report(summary:&OfficialBaselineSummary,records:&[BaselineProbeRecord],traces:&[CanonicalTrace])->AuditReport {
+pub(crate) fn report(summary:&OfficialBaselineSummary,records:&[BaselineProbeRecord],traces:&[CanonicalTrace])->AuditReport {
     crate::scoring::build_full_audit_report("r".into(),"证据资格回归".into(),"2026-11-27".into(),summary.tier,"saved_baseline".into(),summary,"待测".into(),ProtocolType::OpenAiResponses,"https://example.com".into(),"fixture".into(),records,traces,false,None)
 }
 
@@ -127,8 +127,9 @@ fn diagnostic_only_changes_do_not_move_scores_and_shared_failures_are_visible() 
     }
     let result=report(&s,&records,&traces);
     let task=result.dimension_scores[5].tasks.iter().find(|t|t.name=="视觉计数").unwrap();
-    assert_eq!((task.official_correct,task.suspect_correct,task.similarity),(Some(0),Some(0),Some(0.0)));
-    assert_ne!(result.verdict,VerdictLevel::Authentic);
+    assert_eq!((task.official_correct,task.suspect_correct,task.similarity),(Some(0),Some(0),Some(100.0)));
+    assert_eq!(task.capability_delta_pp,Some(0.0));
+    assert_eq!(result.verdict,VerdictLevel::Authentic);
     assert_eq!(result.evidence_summary.scored,100);
     for text in [crate::export::render_markdown_report(&result),crate::export::render_standalone_html_report(&result)] {
         assert!(text.contains("官方正确 0/4，待测正确 0/4"));
@@ -140,7 +141,7 @@ fn coverage_includes_exactly_eighty_percent_but_not_a_missing_task() {
     let (s,records,mut traces)=deep_fixture();
     let mut unavailable=0;
     for (r,t) in records.iter().zip(&mut traces) {
-        if matches!(r.probe.rubric,ProbeRubric::CapabilityExact{..}) && unavailable<4 {
+        if r.probe.dimension==ProbeDimension::CapabilityTool && unavailable<4 {
             t.error=Some("超时".into());
             unavailable+=1;
         }
@@ -149,15 +150,10 @@ fn coverage_includes_exactly_eighty_percent_but_not_a_missing_task() {
     assert_eq!(result.dimension_scores[4].probe_count,16);
     assert!(result.dimension_scores[4].active);
     assert_eq!(result.verdict,VerdictLevel::Authentic);
-    let (mut s,mut plan,mut traces)=deep_fixture();
-    let mut keep=3;
-    for (r,t) in plan.iter_mut().zip(&mut traces) {
-        if r.probe.image_png_base64.is_some() {
-            if keep>0 {r.probe.dimension=ProbeDimension::LexicalStyle;keep-=1;}
-            else {t.error=Some("缺少视觉证据".into());}
-        }
+    let (s,plan,mut traces)=deep_fixture();
+    for (r,t) in plan.iter().zip(&mut traces) {
+        if r.probe.image_png_base64.is_some() {t.error=Some("缺少视觉证据".into());}
     }
-    s.self_baselines=crate::scoring::compute_self_baselines(&plan);
     let partial=report(&s,&plan,&traces);
     assert_eq!(partial.verdict,VerdictLevel::Inconclusive);
 }
@@ -206,7 +202,9 @@ fn missing_probability_samples_do_not_enter_dimensions_or_clusters() {
     assert_eq!(result.evidence_summary.total,100);assert_eq!(result.evidence_summary.scored,81);
     assert_eq!(result.evidence_summary.missing_logprobs,18);assert_eq!(result.evidence_summary.parameter_mismatch,1);
     assert_eq!(result.probe_items.iter().filter(|p|crate::reporting::score_available(p)).count(),81);
-    assert_eq!(result.probe_items.iter().filter(|p|p.cluster_label!="unclassified").count(),81);
+    assert!(result.probe_items.iter().filter(|p|p.cluster_label!="unclassified")
+        .all(|p|p.official_correct.is_some()&&crate::evidence::is_scorable(p)));
+    assert!(crate::scoring::gmm::repeat_indices(&result).is_empty());
 }
 
 #[tokio::test]

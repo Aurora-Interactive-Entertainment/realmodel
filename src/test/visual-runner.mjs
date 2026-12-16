@@ -13,6 +13,8 @@ try {
   await page.goto(pathToFileURL(path.join(output,"visual.html")).href);
   await page.getByRole("heading",{name:"回归验收 · 中文报告与图表"}).waitFor();
   await page.getByText("官方正确 2/2 · 待测正确 1/2",{exact:true}).waitFor();
+  await page.getByText("-25.0 个百分点",{exact:true}).waitFor();
+  await page.getByText("能力差异 -50.0 个百分点",{exact:true}).waitFor();
   await page.getByText(/p2 · 96.0% · 跨簇/).waitFor();
   await page.screenshot({ path:path.join(output,"report-desktop.png"),fullPage:true });
   await page.getByRole("button",{name:"导出 PDF 报告"}).click();

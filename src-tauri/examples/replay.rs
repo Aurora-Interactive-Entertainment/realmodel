@@ -108,6 +108,13 @@ impl Sample {
             "报告 {}，原版 v{} {:.4}%，当前 v{}",
             self.old.id, self.old.scoring_revision, self.old.calibrated_similarity, original.scoring_revision
         );
+        if let Some(a) = &original.performance {
+            println!(
+                "确定题 {} 条，官方正确 {}，待测正确 {}，能力差异 {:+.2} 个百分点",
+                a.evaluated, a.official_correct, a.suspect_correct, a.capability_delta_pp
+            );
+        }
+        println!("{}", original.dilution.summary);
         for d in &original.dimension_scores {
             println!(
                 "{} {:.2}%  锚点均值 {:.2}%  {}",
@@ -117,12 +124,17 @@ impl Sample {
                 d.tasks
                     .iter()
                     .map(|t| {
-                        let result = t
-                            .official_correct
-                            .zip(t.suspect_correct)
-                            .map_or_else(String::new, |(a, b)| {
-                                format!(" 官方正确 {a}/{} 待测正确 {b}/{}", t.scored, t.scored)
-                            });
+                        let result =
+                            t.official_correct
+                                .zip(t.suspect_correct)
+                                .map_or_else(String::new, |(a, b)| {
+                                    format!(
+                                        " 官方正确 {a}/{} 待测正确 {b}/{} 差异 {:+.2} 个百分点",
+                                        t.evaluated,
+                                        t.evaluated,
+                                        t.capability_delta_pp.unwrap_or_default()
+                                    )
+                                });
                         format!("{} {}/{}{result}", t.name, t.scored, t.planned)
                     })
                     .collect::<Vec<_>>()
@@ -139,6 +151,13 @@ impl Sample {
         let max = lp.last().map(|p| &p.probe_id);
         for case in [
             "原样",
+            "D4 中间值列表",
+            "D4 中间值加粗",
+            "D4 三题答错",
+            "D4 三题答错改一题超时",
+            "D4 三题答错改两题超时",
+            "D6 视觉缺半",
+            "首包时间相同",
             "D4 终值追加 0",
             "D4 终值改为 -9999",
             "D3 计量增加 10%",
@@ -148,8 +167,57 @@ impl Sample {
             "D5 全缺",
         ] {
             let mut traces = self.traces.clone();
+            let mut arithmetic = 0;
+            let mut vision = 0;
+            let images = self
+                .records
+                .iter()
+                .filter(|r| r.probe.image_png_base64.is_some())
+                .count();
             for (p, t) in original.probe_items.iter().zip(&mut traces) {
                 match (case, p.dimension) {
+                    ("D4 中间值列表" | "D4 中间值加粗", ProbeDimension::ThinkingChain) => {
+                        t.text = t
+                            .text
+                            .lines()
+                            .map(|line| {
+                                if !line.starts_with("R1") && !line.starts_with("R2") {
+                                    return line.to_owned();
+                                }
+                                if case == "D4 中间值列表" {
+                                    format!("- {line}")
+                                } else {
+                                    format!("**{}**{}", &line[..2], &line[2..])
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                    }
+                    (
+                        "D4 三题答错" | "D4 三题答错改一题超时" | "D4 三题答错改两题超时",
+                        ProbeDimension::ThinkingChain,
+                    ) if arithmetic < 3 => {
+                        let failed = match case {
+                            "D4 三题答错改一题超时" => 1,
+                            "D4 三题答错改两题超时" => 2,
+                            _ => 0,
+                        };
+                        if arithmetic < failed {
+                            t.error = Some("离线模拟超时".into());
+                            t.text.clear();
+                            t.finish_reason = None;
+                        } else {
+                            t.text = format!("{}0", t.text.trim_end());
+                        }
+                        arithmetic += 1;
+                    }
+                    ("D6 视觉缺半", ProbeDimension::LongContextVision)
+                        if p.probe_id.contains("-VIS-") && vision < images / 2 =>
+                    {
+                        t.error = Some("离线排除视觉题".into());
+                        vision += 1;
+                    }
+                    ("首包时间相同", _) => t.timing.ttft_ms = p.official_trace.timing.ttft_ms,
                     ("D4 终值追加 0", ProbeDimension::ThinkingChain) => {
                         t.text = format!("{}0", t.text.trim_end())
                     }
@@ -175,8 +243,14 @@ impl Sample {
                 }
             }
             let r = self.score(&traces);
+            if let Some(b) = &r.observed_behavior {
+                println!(
+                    "有效样本 {:.2}%，缺失项影响范围 {:.2}% 至 {:.2}%",
+                    b.observed, b.minimum, b.maximum
+                );
+            }
             println!(
-                "{case}  {}/{}  D4 {:.2}%  β {}  {}  {}",
+                "{case}  {}/{}  D4 {:.2}%  β {}  {}  {}  双峰 {}",
                 r.evidence_summary.scored,
                 r.evidence_summary.total,
                 r.dimension_scores[3].raw_similarity,
@@ -190,6 +264,11 @@ impl Sample {
                         "{:.4}% [{:.2}, {:.2}]",
                         r.calibrated_similarity, r.ci_95_low, r.ci_95_high
                     )
+                },
+                if r.dilution.is_diluted_bimodal {
+                    "是"
+                } else {
+                    "否"
                 }
             );
         }

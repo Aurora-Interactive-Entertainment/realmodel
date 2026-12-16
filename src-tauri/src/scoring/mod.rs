@@ -11,6 +11,8 @@ pub use statistics::{
     verify_logprobs_authenticity,
 };
 
+// 按表达风格和选择偏好分组核对重复性，避免混在一个均值中。
+pub(crate) const MIN_STYLE_REPEATABILITY: f64 = 0.50;
 const MIN_VALID_PROBES: usize = 8;
 const MIN_DIMENSIONS: usize = 3;
 pub(crate) const HIGH_SIMILARITY: f64 = 92.5;
@@ -66,7 +68,12 @@ pub fn compare_trace_pair(
             } else if !same {
                 anomaly_tags.push("TIE_BREAKER_DIVERGED".into());
             }
-            let pick = if same { 1.0 } else { 0.0 };
+            // 缺少明确选项时不把另一侧的选择差异归入风格分。
+            let pick = if same || official.text.trim() == suspect.text.trim() {
+                1.0
+            } else {
+                0.0
+            };
             PairScoreDetail {
                 raw_similarity: (pick + style) / 2.0,
                 anomaly_tags,
@@ -117,21 +124,49 @@ pub fn compare_trace_pair(
                 }
             }
         }
+        ProbeRubric::SystemPromptSniffer {
+            canary_token,
+            min_expected_words,
+        } => {
+            let passes =
+                |t: &CanonicalTrace| answers::format_pass(t.text.trim(), canary_token, *min_expected_words);
+            let a = passes(official);
+            let b = passes(suspect);
+            if !a {
+                anomaly_tags.push("REFERENCE_FORMAT_MISMATCH".into());
+            }
+            if !b {
+                anomaly_tags.push("VERBOSITY_SUPPRESSED".into());
+            }
+            let label = |ok| if ok { "达标" } else { "未达标" };
+            PairScoreDetail {
+                raw_similarity: if a == b { 1.0 } else { 0.0 },
+                anomaly_tags,
+                forensic_note: format!(
+                    "格式与篇幅，官方{}，待测{}。仅检查编号、词数、重复填充和末尾标记，未核验语义。",
+                    label(a),
+                    label(b)
+                ),
+                ..Default::default()
+            }
+        }
         _ => {
-            let a = answers::check(probe, official);
-            let b = answers::check(probe, suspect);
-            if b == Some(false) {
+            let (same, a, b) = answers::compare(probe, official, suspect);
+            if !b {
                 anomaly_tags.push(answers::failure(probe, suspect).into());
             }
-            if a == Some(false) {
+            if !a {
                 anomaly_tags.push("REFERENCE_INCORRECT".into());
             }
-            let label = |ok| match ok {
-                Some(true) => "通过",
-                Some(false) => "未通过",
-                None => "无法核验",
-            };
-            let mut note = format!("{}，官方{}，待测{}", answers::task(probe), label(a), label(b));
+            let label = |ok| if ok { "正确" } else { "错误" };
+            let agreement = if same { "结果相同" } else { "结果不同" };
+            let mut note = format!(
+                "{}，{}。官方{}，待测{}。",
+                answers::task(probe),
+                agreement,
+                label(a),
+                label(b)
+            );
             if probe.dimension == ProbeDimension::TokenizerWrapper {
                 if let (Some(x), Some(y)) = (official.usage.input_tokens, suspect.usage.input_tokens) {
                     if x > MIN_METER_TOKENS && x.abs_diff(y) as f64 > METER_TOLERANCE * x as f64 {
@@ -151,19 +186,15 @@ pub fn compare_trace_pair(
                     }
                 };
                 note.push_str(&format!(
-                    "。协议思考字段官方{}，待测{}，不计分",
+                    "协议思考字段官方{}，待测{}，不计分",
                     visible(official),
                     visible(suspect)
                 ));
             }
             PairScoreDetail {
-                raw_similarity: if a == Some(true) && b == Some(true) {
-                    1.0
-                } else {
-                    0.0
-                },
-                official_correct: a,
-                suspect_correct: b,
+                raw_similarity: if same { 1.0 } else { 0.0 },
+                official_correct: Some(a),
+                suspect_correct: Some(b),
                 forensic_note: note,
                 anomaly_tags,
                 ..Default::default()
@@ -172,11 +203,8 @@ pub fn compare_trace_pair(
     }
 }
 
-fn compare_items(
-    baseline: &OfficialBaselineSummary,
-    records: &[BaselineProbeRecord],
-    traces: &[CanonicalTrace],
-) -> Vec<ProbeComparisonItem> {
+fn compare_items(records: &[BaselineProbeRecord], traces: &[CanonicalTrace]) -> Vec<ProbeComparisonItem> {
+    let calibration = statistics::calibration(records);
     records
         .iter()
         .zip(traces)
@@ -197,11 +225,8 @@ fn compare_items(
             let mut suspect = trace.clone();
             crate::diagnostics::enforce_comparable(&record.official_primary, &mut suspect);
             let detail = compare_trace_pair(probe, &record.official_primary, &suspect);
-            let ready = baseline
-                .self_baselines
-                .iter()
-                .find(|b| b.dimension == probe.dimension)
-                .is_some_and(DimensionSelfBaseline::calibration_ready);
+            let anchor = calibration.get(answers::task(probe));
+            let ready = anchor.is_some_and(DimensionSelfBaseline::calibration_ready);
             let mut item = ProbeComparisonItem {
                 task: answers::task(probe).into(),
                 official_correct: detail.official_correct,
@@ -224,10 +249,31 @@ fn compare_items(
                 suspect_trace: suspect,
             };
             evidence::assign_status(&mut item, ready);
+            if item.scoring_status == Some(evidence::ScoringStatus::MissingCalibration)
+                && probe.dimension != ProbeDimension::LogprobsDist
+            {
+                let rule = if probe.dimension == ProbeDimension::LexicalStyle {
+                    format!("该题型均值须达到 {:.0}%", MIN_STYLE_REPEATABILITY * 100.0)
+                } else {
+                    "每个官方锚点的两次作答结果须一致".to_owned()
+                };
+                let reason = match anchor {
+                    Some(b) => format!(
+                        "{}的官方重复得分均值 {:.2}%，最低 {:.2}%，{rule}",
+                        item.task,
+                        b.mean_self_sim * 100.0,
+                        b.min_self_sim.unwrap_or_default() * 100.0
+                    ),
+                    None => format!("{}缺少完整的官方重复采样，{rule}", item.task),
+                };
+                item.scoring_note = Some(format!("{reason}，未计行为分。{}", item.forensic_note));
+            }
             if !is_scorable(&item) {
                 item.calibrated_similarity = 0.0;
-                item.official_correct = None;
-                item.suspect_correct = None;
+                if item.scoring_status != Some(evidence::ScoringStatus::MissingCalibration) {
+                    item.official_correct = None;
+                    item.suspect_correct = None;
+                }
             }
             item
         })
@@ -239,13 +285,16 @@ pub(crate) fn early_stop(
     records: &[BaselineProbeRecord],
     traces: &[CanonicalTrace],
 ) -> Option<String> {
-    let items = compare_items(baseline, records, traces);
-    let groups = statistics::groups(&items);
-    if !evidence::covered(groups.iter().map(Vec::len).sum(), records.len()) || groups.len() < MIN_DIMENSIONS {
+    let items = compare_items(records, traces);
+    let dimensions = statistics::dimensions(&items, records, &baseline.self_baselines);
+    let active = dimensions.iter().filter(|d| d.active);
+    if active.clone().count() < MIN_DIMENSIONS
+        || !evidence::covered(active.map(|d| d.probe_count).sum(), records.len())
+    {
         return None;
     }
-    let score = statistics::aggregate(&groups);
-    (score<EARLY_STOP).then(||format!("前两阶段可测维度行为分 {score:.1}%，低于省流阈值 {EARLY_STOP:.0}%，已跳过第三阶段并暂停综合裁决。"))
+    let upper = statistics::possible_scores(&dimensions)[1];
+    (upper<EARLY_STOP).then(||format!("前两阶段覆盖达标的维度行为分最高为 {upper:.1}%，低于省流阈值 {EARLY_STOP:.0}%，已跳过第三阶段并暂停综合裁决。"))
 }
 
 fn diagnostics(
@@ -339,6 +388,33 @@ fn diagnostics(
     alerts
 }
 
+// 复用原有的行为低分参考线。分项比较只看双方结果，一致的错误不会触发差异。
+fn weak_tasks(dimensions: &[DimensionScore], missing: Option<f64>) -> Vec<&str> {
+    dimensions
+        .iter()
+        .filter(|d| d.active && d.dimension != ProbeDimension::LexicalStyle)
+        .flat_map(|d| &d.tasks)
+        .filter(|t| t.format_passed.is_none())
+        .filter_map(|t| {
+            let score = t.similarity?;
+            let value = missing.map_or(score, |fill| {
+                (score * t.scored as f64 + fill * (t.planned - t.scored) as f64) / t.planned as f64
+            });
+            (value < LOW_SIMILARITY).then_some(t.name.as_str())
+        })
+        .collect()
+}
+
+fn behavior_level(score: f64, has_weak_task: bool) -> VerdictLevel {
+    if score < LOW_SIMILARITY {
+        VerdictLevel::SpoofedOrReplaced
+    } else if score < HIGH_SIMILARITY || has_weak_task {
+        VerdictLevel::QuantizedOrModified
+    } else {
+        VerdictLevel::Authentic
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_full_audit_report(
     report_id: String,
@@ -356,7 +432,7 @@ pub fn build_full_audit_report(
     early_stopped: bool,
     early_stop_reason: Option<String>,
 ) -> AuditReport {
-    let mut probe_items = compare_items(baseline, records, suspect_traces);
+    let mut probe_items = compare_items(records, suspect_traces);
     let mut evidence_summary = evidence::EvidenceSummary::from_items(&probe_items);
     evidence_summary.total = records.len();
     evidence_summary.not_run = records.len() - probe_items.len();
@@ -387,36 +463,50 @@ pub fn build_full_audit_report(
         && planned.len() >= MIN_DIMENSIONS
         && missing.is_empty();
     let dilution = gmm::analyze_covered(&mut probe_items, &dimension_scores);
-    let (calibrated_total, (ci_95_low, ci_95_high)) = if enough {
-        let groups = statistics::groups(&probe_items);
+    let groups = statistics::groups(&probe_items);
+    let observed = statistics::aggregate(&groups);
+    let observed_behavior = (enough && evidence_summary.scored < evidence_summary.total).then(|| {
+        let [minimum, maximum] = statistics::possible_scores(&dimension_scores);
+        BehaviorRange {
+            observed,
+            minimum,
+            maximum,
+        }
+    });
+    let uncertain = observed_behavior.as_ref().is_some_and(|b| {
+        behavior_level(b.minimum, !weak_tasks(&dimension_scores, Some(0.0)).is_empty())
+            != behavior_level(b.maximum, !weak_tasks(&dimension_scores, Some(100.0)).is_empty())
+    });
+    let weak = weak_tasks(&dimension_scores, None).join("、");
+    if !weak.is_empty() {
+        red_lines.push(RedLineAlert {
+            code: "TASK_BEHAVIOR_GAP".into(),
+            severity: "warning".into(),
+            title: "分项行为差异较大".into(),
+            evidence: format!("{weak}的行为一致性低于 {LOW_SIMILARITY:.0}%，不能给出高度一致结论。"),
+        });
+    }
+    let (calibrated_total, (ci_95_low, ci_95_high)) = if enough && !uncertain {
         for d in dimension_scores.iter_mut().filter(|d| d.active) {
             d.weight_normalized = 1.0 / groups.len() as f64;
         }
-        (
-            statistics::aggregate(&groups),
-            statistics::confidence_interval(&groups),
-        )
+        (observed, statistics::confidence_interval(&groups))
     } else {
         (0.0, (0.0, 0.0))
     };
-    // 沿用行为分低位参考线。即使两端同错，也不能用其他题目的高分掩盖整类任务失效。
-    let weak: Vec<_> = dimension_scores
-        .iter()
-        .filter(|d| d.active)
-        .flat_map(|d| &d.tasks)
-        .filter(|t| t.official_correct.is_some() && t.similarity.is_some_and(|v| v < LOW_SIMILARITY))
-        .map(|t| t.name.as_str())
-        .collect();
-    if !weak.is_empty() {
-        red_lines.push(RedLineAlert {
-            code: "TASK_ACCURACY_GAP".into(),
-            title: "确定题共同通过率偏低".into(),
-            severity: "warning".into(),
-            evidence: format!(
-                "{}的共同通过率低于 {LOW_SIMILARITY:.0}%，不判为高度一致。请分别查看两端正确率。",
-                weak.join("、")
-            ),
-        });
+    let performance = statistics::performance(&probe_items);
+    for task in dimension_scores.iter().flat_map(|d| &d.tasks) {
+        if let Some(delta) = task.capability_delta_pp.filter(|d| *d != 0.0) {
+            red_lines.push(RedLineAlert {
+                code: "TASK_ACCURACY_GAP".into(),
+                severity: "warning".into(),
+                title: format!("{}正确率差异", task.name),
+                evidence: format!(
+                    "{} 条同题对照，待测正确率相对官方 {delta:+.1} 个百分点。单列展示，未调整行为分。",
+                    task.evaluated
+                ),
+            });
+        }
     }
     for d in dimension_scores
         .iter()
@@ -439,27 +529,30 @@ pub fn build_full_audit_report(
             format!("未达标维度 {}。", missing.join("、"))
         };
         let note = format!(
-            "{}{}总体和每个计划维度均须达到 {}%，各题型须有有效证据，\
+            "{}{}总体和每个计划维度均须达到 {}%，每个计划题型也须达到同一门槛，\
              且至少有 {MIN_VALID_PROBES} 条、{MIN_DIMENSIONS} 个维度。未完成计划或未达标，暂停综合裁决。",
-            evidence_summary.description(), reason, evidence::MIN_COVERAGE_PERCENT
+            evidence_summary.description(),
+            reason,
+            evidence::MIN_COVERAGE_PERCENT
         );
         (VerdictLevel::Inconclusive, note)
+    } else if uncertain {
+        (
+            VerdictLevel::Inconclusive,
+            "缺失请求可能使综合或分项行为分跨越裁决线，暂停综合裁决。".into(),
+        )
     } else {
-        let level = if calibrated_total < LOW_SIMILARITY {
-            VerdictLevel::SpoofedOrReplaced
-        } else if calibrated_total < HIGH_SIMILARITY || !weak.is_empty() {
-            VerdictLevel::QuantizedOrModified
-        } else {
-            VerdictLevel::Authentic
-        };
+        let level = behavior_level(calibrated_total, !weak.is_empty());
         let note = format!(
             "{}。计划维度等权，行为分 {calibrated_total:.1}%，探针重采样区间 [{ci_95_low:.1}%, {ci_95_high:.1}%]。\
-             确定题按两端共同通过计分，风格和概率按相似度计分。仅描述本次行为，不能证明模型身份或流量配比。",
+             确定题比较作答结果，两端正确率和能力差异单独列出。仅描述本次行为，不能证明模型身份或流量配比。",
             level.badge_text()
         );
         (level, note)
     };
     AuditReport {
+        observed_behavior,
+        performance,
         repeat_checks: Vec::new(),
         scoring_revision: crate::evidence::SCORING_REVISION,
         evidence_summary,

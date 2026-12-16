@@ -1,6 +1,6 @@
 import React, { useMemo, useRef, useState } from "react";
 import {TraceDiagnosticsPanel} from "./TraceDiagnosticsPanel";
-import {historyLabel,anomalyLabel,comparisonPresentation,isScoredProbe,HIGH_SIMILARITY_THRESHOLD,LOW_SIMILARITY_THRESHOLD,normalizeReportEvidence,probeDisplayNote,probeDisplayTitle,requestCompleted,SCORING_REVISION,visibleReportAlerts} from "../lib/reportPresentation";
+import {formatDelta,historyLabel,anomalyLabel,comparisonPresentation,isScoredProbe,HIGH_SIMILARITY_THRESHOLD,LOW_SIMILARITY_THRESHOLD,normalizeReportEvidence,probeDisplayNote,probeDisplayTitle,requestCompleted,SCORING_REVISION,visibleReportAlerts} from "../lib/reportPresentation";
 import {EvidenceSummaryPanel} from "./EvidenceSummaryPanel";
 import { toPng } from "html-to-image";
 import {
@@ -317,7 +317,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
 
               {!legacy&&report.dilution.is_diluted_bimodal && (
                 <div className="mt-3 w-full pt-3 border-t border-slate-800 text-xs text-orange-300 font-semibold">
-                  本批样本低分簇占比{" "}
+                  聚类样本中的低分簇占比{" "}
                   {(report.dilution.estimated_diluted_ratio * 100).toFixed(0)}%
                 </div>
               )}
@@ -375,7 +375,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
           <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5">
             <div className="flex items-center justify-between mb-2">
               <h3 className="text-sm font-bold text-slate-100">
-                单请求首包延迟 (TTFT) × 行为分
+                首包延迟 (TTFT) × 行为分
               </h3>
               <span className="text-[11px] font-mono text-slate-400">
                 {legacy?"历史聚类未重算":`ΔBIC = ${report.dilution.delta_bic.toFixed(1)}`}
@@ -390,7 +390,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
             <div className="bg-slate-950/80 border border-slate-800 rounded-xl p-3.5">
               <div className="font-semibold text-slate-200 mb-1">
-                样本分布与同题复测
+                样本分布与同题复测 · 仅确定题和概率题
               </div>
               <p className="text-slate-400 leading-relaxed">
                 {legacy?"历史聚类未按当前规则重算。":report.dilution.summary}
@@ -485,7 +485,9 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
                       {d.tasks?.map(t=><div key={t.name} className="mt-2 border-t border-slate-800 pt-2">
                         <span className="text-slate-200">{t.name} · {t.scored}/{t.planned} · {t.similarity==null?"未评分":t.similarity.toFixed(1)+"%"}</span>
                         {t.official_correct!=null && t.suspect_correct!=null &&
-                          <div className="mt-1 text-slate-300">官方正确 {t.official_correct}/{t.scored} · 待测正确 {t.suspect_correct}/{t.scored}</div>}
+                          <div className="mt-1 text-slate-300">官方正确 {t.official_correct}/{t.evaluated||t.scored} · 待测正确 {t.suspect_correct}/{t.evaluated||t.scored}</div>}
+                        {t.capability_delta_pp!=null && <div className="text-slate-300">能力差异 {formatDelta(t.capability_delta_pp)}</div>}
+                        {t.format_passed && <div>格式达标 {t.format_passed[0]}/{t.scored} · {t.format_passed[1]}/{t.scored}（官方 · 待测）</div>}
                       </div>)}
                     </td>
                   </tr>
@@ -561,7 +563,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
               探针样本双栏对照（默认按差异程度排序）
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              请求状态显示接口是否完成。确定题按两端共同通过计分，低分不能单独证明模型被替换。
+              请求状态显示接口是否完成。确定题分别展示作答是否一致、两端是否正确。
             </p>
           </div>
 

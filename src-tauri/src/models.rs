@@ -300,10 +300,14 @@ pub struct DimensionSelfBaseline {
 impl DimensionSelfBaseline {
     pub fn calibration_ready(&self) -> bool {
         use crate::scoring::probability::{ANCHORS, MIN_REPEATABILITY};
-        if self.dimension == ProbeDimension::LogprobsDist {
-            // D2 重复性仅决定准入，不用小分母放大待测分数。
-            self.sample_count == ANCHORS && self.min_self_sim.is_some_and(|v| v >= MIN_REPEATABILITY)
-        } else {self.sample_count>0}
+        if self.sample_count==0 {return false;}
+        match self.dimension {
+            ProbeDimension::LogprobsDist => self.sample_count==ANCHORS
+                && self.min_self_sim.is_some_and(|v|v>=MIN_REPEATABILITY),
+            ProbeDimension::LexicalStyle => self.mean_self_sim>=crate::scoring::MIN_STYLE_REPEATABILITY,
+            // 确定题要求同一题的两次官方观测结果相同，正确性另计。
+            _ => self.min_self_sim==Some(1.0),
+        }
     }
 }
 
@@ -422,6 +426,21 @@ pub struct TaskScore {
     pub similarity: Option<f64>,
     pub official_correct: Option<usize>,
     pub suspect_correct: Option<usize>,
+    #[serde(default)]
+    pub evaluated: usize,
+    #[serde(default)]
+    pub capability_delta_pp: Option<f64>,
+    #[serde(default)]
+    pub format_passed: Option<[usize;2]>,
+}
+
+/// 仅统计同题、同条件且两端都有可核验答案的确定题。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskPerformance {
+    pub evaluated: usize,
+    pub official_correct: usize,
+    pub suspect_correct: usize,
+    pub capability_delta_pp: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -463,6 +482,10 @@ pub struct ProbeComparisonItem {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditReport {
     #[serde(default)]
+    pub observed_behavior: Option<BehaviorRange>,
+    #[serde(default)]
+    pub performance: Option<TaskPerformance>,
+    #[serde(default)]
     pub repeat_checks: Vec<RepeatCheck>,
     #[serde(default)]
     pub scoring_revision:u32,
@@ -495,6 +518,13 @@ pub struct AuditReport {
     pub dilution: DilutionAnalysis,
     pub dimension_scores: Vec<DimensionScore>,
     pub probe_items: Vec<ProbeComparisonItem>,
+}
+
+#[derive(Debug,Clone,Serialize,Deserialize)]
+pub struct BehaviorRange {
+    pub observed: f64,
+    pub minimum: f64,
+    pub maximum: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

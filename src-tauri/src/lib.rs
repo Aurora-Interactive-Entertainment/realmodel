@@ -32,6 +32,8 @@ mod domain_tests;
 mod budget_tests;
 #[cfg(test)]
 mod evidence_tests;
+#[cfg(test)]
+mod scoring_tests;
 
 use std::sync::Arc;
 

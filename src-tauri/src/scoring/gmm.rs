@@ -1,4 +1,4 @@
-use crate::models::{DilutionAnalysis, ProbeComparisonItem};
+use crate::models::{DilutionAnalysis, ProbeComparisonItem, ProbeDimension, VerdictLevel};
 
 const MIN_PER_MODE: usize = 2;
 const MAX_REPEAT_REQUESTS: usize = 6;
@@ -60,6 +60,8 @@ pub(super) fn analyze_covered(
         .enumerate()
         .filter(|(_, p)| {
             crate::evidence::is_scorable(p)
+                // 主观偏好、风格和纯格式题没有稳定的标准答案，不能据此触发付费复测。
+                && (p.official_correct.is_some() || p.dimension==ProbeDimension::LogprobsDist)
                 && (dimensions.is_empty()
                     || dimensions.iter().any(|d| d.dimension == p.dimension && d.active))
                 && p.calibrated_similarity.is_finite()
@@ -73,11 +75,16 @@ pub(super) fn analyze_covered(
     for item in items.iter_mut() {
         item.cluster_label = "unclassified".into();
     }
+    let probability_noise = dimensions
+        .iter()
+        .find(|d| d.dimension == ProbeDimension::LogprobsDist)
+        .map_or(0.0, |d| 100.0 - d.official_self_baseline);
     let points: Vec<_> = indices
         .iter()
         .map(|&i| {
             [
-                items[i].calibrated_similarity,
+                // 仅在聚类中扣除官方自身的平均概率波动，不修改原始行为分。
+                cluster_score(&items[i], items[i].calibrated_similarity, probability_noise),
                 ((items[i].suspect_trace.timing.ttft_ms + 1.0)
                     / (items[i].official_trace.timing.ttft_ms + 1.0))
                     .ln(),
@@ -95,7 +102,7 @@ pub(super) fn analyze_covered(
         estimated_diluted_ratio: 0.0,
         high_cluster_ttft_ms: 0.0,
         low_cluster_ttft_ms: 0.0,
-        summary: "有效时序样本不足，无法评估混合渠道。".into(),
+        summary: "有效的确定题和概率时序样本不足，未评估双峰。".into(),
     };
     if n < MIN_SAMPLES {
         return result;
@@ -199,7 +206,7 @@ pub(super) fn analyze_covered(
         result.estimated_diluted_ratio = low_times.len() as f64 / n as f64;
         result.estimated_authentic_ratio = 1.0 - result.estimated_diluted_ratio;
         result.summary = format!(
-            "行为分和相对首包延迟的联合分布呈双峰（ΔBIC={:.1}），低分簇 {}/{n} 条。该占比仅描述本次样本，不能推断流量比例。",
+            "确定题和扣除官方波动后的概率样本呈双峰（ΔBIC={:.1}），低分簇 {}/{n} 条。该占比仅描述本次样本，不能推断流量比例。",
             result.delta_bic, low_times.len()
         );
     } else {
@@ -211,9 +218,21 @@ pub(super) fn analyze_covered(
     result
 }
 
+fn cluster_score(item: &ProbeComparisonItem, score: f64, probability_noise: f64) -> f64 {
+    if item.dimension == ProbeDimension::LogprobsDist {
+        (score + probability_noise).min(100.0)
+    } else {
+        score
+    }
+}
+
 /// 一轮最多抽取三对同题型的高低分样本，复测不改变样本权重或证据分母。
 pub(crate) fn repeat_indices(report: &crate::models::AuditReport) -> Vec<usize> {
-    if !report.dilution.is_diluted_bimodal || report.early_stopped || !report.repeat_checks.is_empty() {
+    if report.verdict == VerdictLevel::Inconclusive
+        || !report.dilution.is_diluted_bimodal
+        || report.early_stopped
+        || !report.repeat_checks.is_empty()
+    {
         return Vec::new();
     }
     let mut selected = Vec::new();
@@ -270,7 +289,13 @@ pub(crate) fn add_repeats(
         let switched = similarity.is_some_and(|score| {
             valid += 1;
             let mid = (report.dilution.low_cluster_mean + report.dilution.high_cluster_mean) / 2.0;
-            let before = original.calibrated_similarity;
+            let noise = report
+                .dimension_scores
+                .iter()
+                .find(|d| d.dimension == original.dimension)
+                .map_or(0.0, |d| 100.0 - d.official_self_baseline);
+            let before = cluster_score(original, original.calibrated_similarity, noise);
+            let score = cluster_score(original, score, noise);
             (score - before).abs() >= MIN_SCORE_SEPARATION
                 && ((before < mid && score > mid) || (before > mid && score < mid))
         });

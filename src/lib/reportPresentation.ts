@@ -1,13 +1,14 @@
 import type {AuditReport,CanonicalTrace,EvidenceSummary,ProbeComparisonItem,ScoringStatus} from "../types";
 
-export const SCORING_REVISION=3;
+export const SCORING_REVISION=4;
+export const formatDelta=(value:number)=>`${value>0?"+":""}${value.toFixed(1)} 个百分点`;
 export const ALIGNED_PROBABILITY_REVISION=2;
 export const historyLabel=(revision=0)=>revision<ALIGNED_PROBABILITY_REVISION?"旧版报告 · D2 不可靠":"旧版报告 · 未重算";
 
 export const LOW_SIMILARITY_THRESHOLD=75;
 export const HIGH_SIMILARITY_THRESHOLD=92.5;
 const COMPLETED_REASONS=new Set(["stop","end_turn","tool_calls","function_call","stop_sequence","completed","STOP"]);
-const LABELS:Record<string,string>={CHOICE_UNCLEAR:"未提取到唯一选择",REFERENCE_INCORRECT:"官方未通过",COUNT_MISMATCH:"计数或标记错误",REASONING_MISMATCH:"推理结果未通过",TOOL_ARGUMENT_MISMATCH:"工具调用不符合要求",TIE_BREAKER_DIVERGED:"选择偏好不同",REQUEST_ERROR:"采样未完成",FAKE_LOGPROBS:"概率数据不合法",HIGH_LOGPROBS_DRIFT:"概率分布差异",INPUT_TOKEN_MISMATCH:"输入计量差异",BPE_BOUNDARY_MISMATCH:"分词边界差异",VERBOSITY_SUPPRESSED:"格式或篇幅未达标",FAKED_THINK_TAG:"文本内嵌思考标签",CAPABILITY_CLIFF_DROP:"任务结果差异",NATIVE_TOOL_MISSING:"缺少原生工具调用",LONG_CONTEXT_TRUNCATED:"凭证或求和未通过",VISION_MISMATCH:"视觉任务结果差异",PSEUDO_STREAM:"响应批次较少"};
+const LABELS:Record<string,string>={REFERENCE_FORMAT_MISMATCH:"官方格式未达标",CHOICE_UNCLEAR:"未提取到唯一选择",REFERENCE_INCORRECT:"官方未通过",COUNT_MISMATCH:"计数或标记错误",REASONING_MISMATCH:"推理结果未通过",TOOL_ARGUMENT_MISMATCH:"工具调用不符合要求",TIE_BREAKER_DIVERGED:"选择偏好不同",REQUEST_ERROR:"采样未完成",FAKE_LOGPROBS:"概率数据不合法",HIGH_LOGPROBS_DRIFT:"概率分布差异",INPUT_TOKEN_MISMATCH:"输入计量差异",BPE_BOUNDARY_MISMATCH:"分词边界差异",VERBOSITY_SUPPRESSED:"待测格式或篇幅未达标",FAKED_THINK_TAG:"文本内嵌思考标签",CAPABILITY_CLIFF_DROP:"任务结果差异",NATIVE_TOOL_MISSING:"缺少原生工具调用",LONG_CONTEXT_TRUNCATED:"凭证或求和未通过",VISION_MISMATCH:"视觉任务结果差异",PSEUDO_STREAM:"响应批次较少"};
 export const anomalyLabel=(code:string)=>LABELS[code]??code;
 
 function requestStatus(trace:CanonicalTrace):"completed"|"incomparable"|"failed"|"unknown" {

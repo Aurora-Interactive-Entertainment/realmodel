@@ -129,38 +129,87 @@ pub fn compute_tokenizer_regression(pairs: &[(u32, u32)]) -> Option<TokenizerReg
     })
 }
 
+fn self_stats<'a>(
+    dimension: ProbeDimension,
+    anchors: impl Iterator<Item = &'a BaselineProbeRecord>,
+) -> DimensionSelfBaseline {
+    let values: Vec<_> = anchors
+        .filter(|r| {
+            r.official_secondary.as_ref().is_some_and(|s| {
+                crate::evidence::pair_status(dimension, &r.official_primary, s)
+                    == crate::evidence::ScoringStatus::Scored
+            })
+        })
+        .filter_map(|r| r.self_similarity)
+        .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+        .collect();
+    let mean = values.iter().sum::<f64>() / values.len().max(1) as f64;
+    let variance = values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / values.len().max(1) as f64;
+    DimensionSelfBaseline {
+        dimension,
+        mean_self_sim: mean,
+        std_self_sim: variance.sqrt(),
+        sample_count: values.len(),
+        min_self_sim: values.into_iter().reduce(f64::min),
+    }
+}
+
 pub fn compute_self_baselines(records: &[BaselineProbeRecord]) -> Vec<DimensionSelfBaseline> {
     ProbeDimension::all()
         .into_iter()
-        .map(|dimension| {
-            let values: Vec<_> = records
-                .iter()
-                .filter(|r| r.probe.dimension == dimension && r.probe.is_self_cal_anchor)
-                .filter(|r| {
-                    r.official_secondary.as_ref().is_some_and(|s| {
-                        crate::evidence::pair_status(dimension, &r.official_primary, s)
-                            == crate::evidence::ScoringStatus::Scored
-                    })
-                })
-                .filter_map(|r| r.self_similarity)
-                .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
-                .collect();
-            let mean = values.iter().sum::<f64>() / values.len().max(1) as f64;
-            let variance =
-                values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / values.len().max(1) as f64;
-            DimensionSelfBaseline {
-                dimension,
-                mean_self_sim: mean,
-                std_self_sim: variance.sqrt(),
-                sample_count: values.len(),
-                min_self_sim: values.into_iter().reduce(f64::min),
-            }
+        .map(|d| {
+            self_stats(
+                d,
+                records
+                    .iter()
+                    .filter(|r| r.probe.dimension == d && r.probe.is_self_cal_anchor),
+            )
+        })
+        .collect()
+}
+
+/// 按题型核对本次入选的全部锚点，防止另一项任务的稳定表现掩盖失稳或缺失。
+pub(super) fn calibration(
+    records: &[BaselineProbeRecord],
+) -> std::collections::HashMap<&'static str, DimensionSelfBaseline> {
+    let mut groups = std::collections::HashMap::new();
+    for r in records.iter().filter(|r| r.probe.is_self_cal_anchor) {
+        groups
+            .entry(super::answers::task(&r.probe))
+            .or_insert_with(Vec::new)
+            .push(r);
+    }
+    groups
+        .into_iter()
+        .filter_map(|(task, group)| {
+            let stats = self_stats(group[0].probe.dimension, group.iter().copied());
+            (stats.sample_count == group.len()).then_some((task, stats))
         })
         .collect()
 }
 
 fn mean(group: &[&ProbeComparisonItem]) -> f64 {
     group.iter().map(|p| p.raw_similarity).sum::<f64>() / group.len().max(1) as f64
+}
+
+pub(super) fn performance<'a>(
+    items: impl IntoIterator<Item = &'a ProbeComparisonItem>,
+) -> Option<TaskPerformance> {
+    let mut evaluated = 0;
+    let (mut official_correct, mut suspect_correct) = (0, 0);
+    for p in items {
+        if let (Some(a), Some(b)) = (p.official_correct, p.suspect_correct) {
+            evaluated += 1;
+            official_correct += usize::from(a);
+            suspect_correct += usize::from(b);
+        }
+    }
+    (evaluated > 0).then(|| TaskPerformance {
+        evaluated,
+        official_correct,
+        suspect_correct,
+        capability_delta_pp: (suspect_correct as f64 - official_correct as f64) * 100.0 / evaluated as f64,
+    })
 }
 
 pub(super) fn dimensions(
@@ -184,22 +233,38 @@ pub(super) fn dimensions(
                     continue;
                 }
                 let group: Vec<_> = valid.iter().copied().filter(|p| p.task == name).collect();
-                let correct = |side: fn(&ProbeComparisonItem) -> Option<bool>| {
-                    let answers: Vec<_> = group.iter().filter_map(|p| side(p)).collect();
-                    (!answers.is_empty()).then(|| answers.into_iter().filter(|ok| *ok).count())
-                };
+                let accuracy = performance(
+                    items
+                        .iter()
+                        .filter(|p| p.dimension == dimension && p.task == name),
+                );
+                let format_passed = (matches!(r.probe.rubric, ProbeRubric::SystemPromptSniffer { .. })
+                    && !group.is_empty())
+                .then(|| {
+                    ["REFERENCE_FORMAT_MISMATCH", "VERBOSITY_SUPPRESSED"].map(|tag| {
+                        group
+                            .iter()
+                            .filter(|p| !p.anomaly_tags.iter().any(|v| v == tag))
+                            .count()
+                    })
+                });
                 tasks.push(TaskScore {
                     name: name.into(),
                     planned: 1,
                     scored: group.len(),
                     similarity: (!group.is_empty()).then(|| mean(&group)),
-                    official_correct: correct(|p| p.official_correct),
-                    suspect_correct: correct(|p| p.suspect_correct),
+                    official_correct: accuracy.as_ref().map(|a| a.official_correct),
+                    suspect_correct: accuracy.as_ref().map(|a| a.suspect_correct),
+                    evaluated: accuracy.as_ref().map_or(0, |a| a.evaluated),
+                    capability_delta_pp: accuracy.map(|a| a.capability_delta_pp),
+                    format_passed,
                 });
             }
             let baseline = anchors.iter().find(|b| b.dimension == dimension);
-            let active =
-                crate::evidence::covered(valid.len(), planned.len()) && tasks.iter().all(|t| t.scored > 0);
+            let active = crate::evidence::covered(valid.len(), planned.len())
+                && tasks
+                    .iter()
+                    .all(|t| crate::evidence::covered(t.scored, t.planned));
             let raw = mean(&valid);
             let mut note = if planned.is_empty() {
                 "未纳入计划".into()
@@ -211,10 +276,16 @@ pub(super) fn dimensions(
                     if active {
                         "覆盖达标"
                     } else {
-                        "未达 80% 或缺少整类任务，暂停综合裁决"
+                        "维度或题型覆盖不足 80%，暂停综合裁决"
                     }
                 )
             };
+            for t in tasks
+                .iter()
+                .filter(|t| !crate::evidence::covered(t.scored, t.planned))
+            {
+                note.push_str(&format!("。{} {}/{}", t.name, t.scored, t.planned));
+            }
             if let Some(b) = baseline.filter(|_| !planned.is_empty()) {
                 note.push_str(&format!(
                     "。官方有效锚点 {} 个，均值 {:.1}%，最低 {}",
@@ -256,6 +327,20 @@ pub(super) fn aggregate(groups: &[Vec<f64>]) -> f64 {
         .map(|g| g.iter().sum::<f64>() / g.len() as f64)
         .sum::<f64>()
         / groups.len().max(1) as f64
+}
+
+/// 缺失样本分别取行为分的两个端点，检查未观测部分能否改变裁决。端点不进入实测分。
+pub(super) fn possible_scores(dimensions: &[DimensionScore]) -> [f64; 2] {
+    let mut bounds = [0.0, 0.0];
+    let mut count = 0;
+    for d in dimensions.iter().filter(|d| d.active) {
+        let observed = d.raw_similarity * d.probe_count as f64;
+        let missing = (d.planned_count - d.probe_count) as f64;
+        bounds[0] += observed / d.planned_count as f64;
+        bounds[1] += (observed + 100.0 * missing) / d.planned_count as f64;
+        count += 1;
+    }
+    bounds.map(|s| s / count.max(1) as f64)
 }
 
 pub(super) fn groups(items: &[ProbeComparisonItem]) -> Vec<Vec<f64>> {

@@ -122,3 +122,31 @@ it("区分旧权重与旧概率规则，早停保留计划分母，显示分项�
   expect(screen.getByText(/p1 · 91.0% · 跨簇/)).toBeTruthy();
   expect(screen.getByText(/p2 · 不可比/)).toBeTruthy();
 });
+
+it("行为相同可以共同答错，正确率和带方向的能力差异单独呈现",()=>{
+  const r=report({calibrated_similarity:100,performance:{evaluated:10,official_correct:7,suspect_correct:6,capability_delta_pp:-10}});
+  r.dimension_scores[3].tasks=[
+    {name:"推理",scored:4,planned:4,evaluated:4,similarity:100,official_correct:0,suspect_correct:0,capability_delta_pp:0},
+    {name:"视觉",scored:2,planned:2,evaluated:2,similarity:50,official_correct:1,suspect_correct:2,capability_delta_pp:50},
+    {name:"格式与篇幅",scored:2,planned:2,similarity:50,official_correct:null,suspect_correct:null,format_passed:[2,1]}
+  ];
+  const view=render(<ReportDetailView report={r} onBack={vi.fn()}/>);
+  expect(screen.getByText("官方正确 0/4 · 待测正确 0/4")).toBeTruthy();
+  expect(screen.getByText("-10.0 个百分点")).toBeTruthy();
+  expect(screen.getByText("能力差异 +50.0 个百分点")).toBeTruthy();
+  expect(screen.getByText("格式达标 2/2 · 1/2（官方 · 待测）")).toBeTruthy();
+  expect(screen.getByText("70.0%")).toBeTruthy();
+  expect(screen.getByText("60.0%")).toBeTruthy();
+  view.rerender(<ReportDetailView report={report({scoring_revision:3})} onBack={vi.fn()}/>);
+  expect(screen.getByText("旧版报告 · 未重算")).toBeTruthy();
+  expect(screen.queryByText(/D2 不可靠/)).toBeNull();
+});
+
+it("缺失样本跨越裁决线时，区分有效样本行为分和未裁决的总分",()=>{
+  const r=report({verdict:"inconclusive",calibrated_similarity:0,observed_behavior:{observed:93.02,minimum:92.01,maximum:93.20}});
+  render(<ReportDetailView report={r} onBack={vi.fn()}/>);
+  expect(screen.getByText(/有效样本行为分 93.02%/)).toBeTruthy();
+  expect(screen.getByText(/92.01% 至 93.20%/)).toBeTruthy();
+  expect(screen.getByText("无法判断")).toBeTruthy();
+  expect(screen.queryByText(/Bootstrap 95% CI/)).toBeNull();
+});

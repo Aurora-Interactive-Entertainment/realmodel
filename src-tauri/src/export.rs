@@ -9,19 +9,35 @@ fn esc_html(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+fn scoring_rules()->String {
+    format!("总体、各维度和各题型的证据覆盖均须达到 {}%。确定题逐个核对官方锚点的两次作答，要求结果一致。风格和偏好分别要求重复均值至少 {:.0}%。D2 的 {} 个锚点分别要求至少 {:.0}%。缺失项可能改变裁决时仅展示有效样本分。",
+        crate::evidence::MIN_COVERAGE_PERCENT,crate::scoring::MIN_STYLE_REPEATABILITY*100.0,
+        crate::scoring::probability::ANCHORS,crate::scoring::probability::MIN_REPEATABILITY*100.0)
+}
+
 fn legacy_warning(report:&AuditReport)->&'static str {
     if report.scoring_revision<crate::evidence::ALIGNED_PROBABILITY_REVISION {
         "历史统计未按当前规则重算。旧版 D2 的答案概率对齐与官方重复性未经验证，其分数及受其影响的综合结论不可靠。请重新采集官方基准并测试待测端。"
-    } else {"历史统计未按当前规则重算。旧版采用不同的自洽和权重计算方式，不能与新版横评。"}
+    } else {"历史统计未按当前规则重算。旧版行为分与正确率的计算口径不同，不能与新版横评。"}
 }
 
 fn detail_lines(r:&AuditReport)->Vec<String> {
     let mut lines=Vec::new();
+    if let Some(b)=&r.observed_behavior {
+        lines.push(format!("有效样本行为分 {:.2}%，缺失项按最低和最高分计算，完整计划的可能范围为 {:.2}% 至 {:.2}%。",b.observed,b.minimum,b.maximum));
+    }
+    if let Some(a)=&r.performance {
+        lines.push(format!("确定题正确率（同题配对 {} 条），官方 {:.1}%（{}/{}），待测 {:.1}%（{}/{}）。能力差异为待测减官方，{:+.1} 个百分点。",
+            a.evaluated,a.official_correct as f64*100.0/a.evaluated as f64,a.official_correct,a.evaluated,
+            a.suspect_correct as f64*100.0/a.evaluated as f64,a.suspect_correct,a.evaluated,a.capability_delta_pp));
+    }
     for d in &r.dimension_scores {
         for t in &d.tasks {
             let score=t.similarity.map_or_else(||"未评分".into(),|v|format!("行为分 {v:.1}%"));
-            let accuracy=match (t.official_correct,t.suspect_correct) {
-                (Some(a),Some(b))=>format!("，官方正确 {a}/{}，待测正确 {b}/{}",t.scored,t.scored),
+            let accuracy=match (t.official_correct,t.suspect_correct,t.capability_delta_pp,t.format_passed) {
+                (Some(a),Some(b),Some(delta),_)=>format!("，官方正确 {a}/{}，待测正确 {b}/{}，能力差异 {delta:+.1} 个百分点",t.evaluated,t.evaluated),
+                (Some(a),Some(b),None,_)=>format!("，官方正确 {a}/{}，待测正确 {b}/{}",t.scored,t.scored),
+                (_,_,_,Some([a,b]))=>format!("，格式达标，官方 {a}/{}，待测 {b}/{}，未核验语义",t.scored,t.scored),
                 _=>String::new()
             };
             lines.push(format!("{} {}，可评分 {}/{}，{score}{accuracy}",d.code,t.name,t.scored,t.planned));
@@ -52,7 +68,8 @@ pub fn render_markdown_report(r: &AuditReport) -> String {
     md.push_str(&format!("# RealModel 模型行为对比报告：{}\n\n", r.report_title));
     md.push_str(&format!("- **生成时间**：`{}`\n", r.created_at));
     md.push_str(&format!("- **评分证据范围**：{}\n",r.evidence_summary.description()));
-    if legacy_statistics(r) {md.push_str(&format!("\n> {}\n\n",legacy_warning(r)));}
+    let rules=if legacy_statistics(r){legacy_warning(r).into()}else{scoring_rules()};
+    md.push_str(&format!("\n> {rules}\n\n"));
     md.push_str(&format!("- **测试档位**：`{}` (随机种子 `{}`)\n", r.tier.display_name(), r.seed_hex));
     md.push_str(&format!(
         "- **官方参照基准**：`{}`（模型 `{}` · `{}`）\n",
@@ -430,7 +447,7 @@ function filterCards(mode, btn) {{
         accent = accent,
         badge = if legacy_statistics(r) {"旧版报告 · 历史统计".into()} else {esc_html(r.verdict.badge_text())},
         evidence_summary=esc_html(&r.evidence_summary.description()),
-        statistics_note=if legacy_statistics(r) {legacy_warning(r)} else {"总体和各计划维度均需达到 80%。官方重复性不放大行为分，输入计量和思考可见性仅作诊断。"},
+        statistics_note=if legacy_statistics(r) {legacy_warning(r).into()} else {scoring_rules()},
         off_model = esc_html(&r.official_model_id),
         off_proto = esc_html(r.official_protocol.display_name()),
         sus_label = esc_html(&r.suspect_label),

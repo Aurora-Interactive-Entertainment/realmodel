@@ -13,6 +13,7 @@ it("100 条记录严格分成 81 条可评分、18 条缺概率和 1 条参数�
   expect(screen.getByText("可评分 81 / 100")).toBeTruthy();
   expect(screen.getByText("缺少概率数据：18 条")).toBeTruthy();
   expect(screen.getByText("采样条件不一致：1 条")).toBeTruthy();
+  expect(screen.getByText(/80%.*50%.*90%/)).toBeTruthy();
 });
 
 it("旧报告仅重新核对证据计数，不冒充已重算的统计结论",()=>{
