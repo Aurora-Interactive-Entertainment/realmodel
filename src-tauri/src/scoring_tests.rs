@@ -29,6 +29,8 @@ fn register_layout_cannot_change_verdict_or_bind_numbers_to_another_register() {
         let (a, b) = (&v[0], &v[1]);
         for body in [
             format!("R1 = {a} R2 = {b}"),
+            format!("R1 = {a}. R2 = {b}."),
+            format!("R1 = {a}，R2 = {b}。"),
             format!("**R1** = **{a}**\n**R2** = {b}"),
             format!("1. R1 = A * B + C = {a}\n2. R2 = (R1 * 3) mod 97 = {b}"),
             format!("* `R1 = {a}`\n* `R2 = {b}`"),
@@ -50,6 +52,8 @@ fn register_layout_cannot_change_verdict_or_bind_numbers_to_another_register() {
             format!("R1 = 0 = {a}\nR2 = {b}\n{f}"),
             format!("R1 = 0\nR1 = {a}\nR2 = {b}\n{f}"),
             format!("R1 = {a}0\nR2 = {b}\n{f}"),
+            format!("R1 = {a}.9\nR2 = {b}\n{f}"),
+            format!("R1 = {a}\nR2 = {b}\n{f}."),
             format!("R1 = {a}\nR2 = {b}\n{f}0"),
             format!("R1 = {a}\nR2 = {b}\n{f}\n{f}"),
             format!("R1 = {a}\nR2 = {b} {f}"),
@@ -111,6 +115,7 @@ fn ledger_lists_preserve_values_labels_and_checksum_boundaries() {
             format!("{}\n{sum}0", v.join(" ")),
             format!("{}\n{sum}\n{sum}", v.join(" ")),
             format!("{} 123\n{sum}", v.join(" ")),
+            format!("999. {}\n{sum}", v.join(" ")),
             format!("{}\n{sum}", v[1..].join(" ")),
             format!("0{}\n{sum}", v.join(" ")),
         ] {
@@ -200,6 +205,29 @@ fn capability_delta_is_signed_and_independent_of_agreement() {
             assert!(!output.contains("共同通过计分"));
         }
     }
+}
+
+#[test]
+fn numbered_sentences_are_independent_of_line_wrapping() {
+    let (_, records, _) = deep_fixture();
+    let r = records
+        .iter()
+        .find(|r| matches!(r.probe.rubric, ProbeRubric::SystemPromptSniffer { .. }))
+        .unwrap();
+    let original = &r.official_primary;
+    let compare = |text: String| {
+        let mut t = original.clone();
+        t.text = text;
+        compare_trace_pair(&r.probe, original, &t).raw_similarity
+    };
+    let inline = original.text.replace('\n', " ");
+    assert_eq!(compare(inline.clone()), 1.0);
+    assert_eq!(compare(original.text.replace(" the ", "\n the ")), 1.0);
+    assert_eq!(compare(inline.replace("4. ", "2. ")), 0.0);
+    assert_eq!(compare(inline.replace("4. ", "")), 0.0);
+    assert_eq!(compare(inline.replace("4. ", "4. extra 4. ")), 0.0);
+    assert_eq!(compare(inline.replace("1. ", "1. 2. ")), 0.0);
+    assert_eq!(compare(inline.replace("6. ", "6. extra 7. ")), 0.0);
 }
 
 #[test]

@@ -38,11 +38,9 @@ fn content(line: &str) -> &str {
             return rest.trim();
         }
     }
-    let digits = line.trim_start_matches(|c: char| c.is_ascii_digit());
-    if digits.len() < line.len() {
-        if let Some(rest) = digits.strip_prefix(". ").or_else(|| digits.strip_prefix(") ")) {
-            return rest.trim();
-        }
+    // 只去掉单个数字的列表标记，避免把额外的三位凭证误删。
+    if matches!(line.as_bytes(), [b'1'..=b'9', b'.' | b')', b' ', ..]) {
+        return line[3..].trim();
     }
     line
 }
@@ -62,7 +60,9 @@ fn integer(token: &str) -> Option<i64> {
 // 接受分步算式的最后一个整数，拒绝把另一个变量的赋值或矛盾的数字链当成结果。
 fn expression(rhs: &str) -> Option<i64> {
     let mut chain = rhs.rsplit('=');
-    let value = integer(chain.next()?.trim())?;
+    let last = chain.next()?.trim();
+    // 题面只限制 FINAL 最后一行，中间值允许自然句末标点。
+    let value = integer(last.strip_suffix(['.', '。']).unwrap_or(last).trim_end())?;
     for part in chain {
         let part = part.trim();
         if part.parse::<i64>().is_ok_and(|n| n != value)
@@ -92,7 +92,7 @@ fn registers(text: &str) -> Option<[i64; 3]> {
     }
     let body = body.replace("**", " ").replace('`', " ").replace('−', "-");
     let mut values = [None; 3];
-    for line in body.split(['\n', ',', ';']).map(content) {
+    for line in body.split(['\n', ',', ';', '，', '；']).map(content) {
         let mut assignments = line
             .match_indices('R')
             .filter_map(|(start, _)| {
@@ -177,32 +177,37 @@ pub(super) fn format_pass(text: &str, token: &str, min_words: usize) -> bool {
     const SENTENCES: usize = 6;
     // v4 基准题面明确要求 95 个英文词，旧 rubric 中的 80 是历史容差。
     use crate::probes::FORMAT_MIN_WORDS;
-    let lines: Vec<_> = text.lines().map(str::trim).filter(|s| !s.is_empty()).collect();
     let Some(body) = text
         .strip_suffix(token)
         .filter(|s| s.ends_with(char::is_whitespace))
     else {
         return false;
     };
-    let words = body
-        .split_whitespace()
-        .map(|s| s.trim_matches(|c: char| !c.is_ascii_alphabetic()))
-        .filter(|s| !s.is_empty())
-        .map(str::to_ascii_lowercase);
-    // 仅核验可观察的格式与篇幅，排除单词重复填充，不声称验证了语义。
-    let count = words.clone().count();
-    let distinct = words.collect::<std::collections::HashSet<_>>().len();
-    lines.len() == SENTENCES
+    // 以编号界定每一句，允许段内换行。标记不计词数，每个编号必须有正文。
+    let (mut number, mut count, mut start) = (0usize, 0usize, 0usize);
+    let mut distinct = std::collections::HashSet::new();
+    for part in body.split_whitespace() {
+        if let [n @ b'0'..=b'9', b'.' | b')'] = part.as_bytes() {
+            if usize::from(*n - b'0') != number + 1 || (number > 0 && count == start) {
+                return false;
+            }
+            number += 1;
+            start = count;
+            continue;
+        }
+        if number == 0 {
+            return false;
+        }
+        let word = part.trim_matches(|c: char| !c.is_ascii_alphabetic());
+        if !word.is_empty() {
+            count += 1;
+            distinct.insert(word.to_ascii_lowercase());
+        }
+    }
+    number == SENTENCES
+        && count > start
         && count >= min_words.max(FORMAT_MIN_WORDS)
-        && distinct >= SENTENCES
-        && lines.iter().enumerate().all(|(i, line)| {
-            line.strip_prefix(&(i + 1).to_string())
-                .and_then(|s| s.strip_prefix(['.', ')']))
-                .is_some_and(|s| {
-                    s.starts_with(char::is_whitespace)
-                        && s.trim_end_matches(token).chars().any(|c| c.is_ascii_alphabetic())
-                })
-        })
+        && distinct.len() >= SENTENCES
 }
 
 fn matches_schema(spec: &Value, value: &Value, expected: &str) -> bool {
